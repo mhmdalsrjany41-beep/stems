@@ -1,0 +1,156 @@
+name: modelbench
+
+# Times the slow separation models on one full 4:00 track, same runner image as
+# the real job. Each model gets its own runner and a cap far above what it needs,
+# so it runs to completion instead of being killed. Manual only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: mdx23c
+            file: MDX23C-8KFFT-InstVoc_HQ.ckpt
+          - label: bsres
+            file: bs_roformer_vocals_resurrection_unwa.ckpt
+          - label: melkim
+            file: mel_band_roformer_kim_ft_unwa.ckpt
+          - label: kim
+            file: Kim_Vocal_2.onnx
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: start clock
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/torch
+            ~/.cache/huggingface
+          key: modelbench-v2
+
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: install
+        run: |
+          start=$(date +%s)
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          pip install "audio-separator[cpu]"
+          echo "INSTALL_SECONDS=$(( $(date +%s) - start ))"
+          python -c "import torch; print('torch', torch.__version__)"
+          python -c "import torchvision; print('torchvision', torchvision.__version__)"
+          audio-separator --version || true
+
+      - name: cpu
+        run: |
+          echo "CPUS=$(nproc)"
+          grep -m1 "model name" /proc/cpuinfo
+          free -g | head -2
+
+      - name: fetch the same 4 minute track
+        run: |
+          curl -sSL -o /tmp/song.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Hungry_Lucy_Pulse_of_the_Earth_03_Balloon_Girl.ogg"
+          ffmpeg -y -loglevel error -ss 40 -t 240 -i /tmp/song.ogg -ar 44100 -ac 2 /tmp/test.wav
+          ffprobe -hide_banner /tmp/test.wav 2>&1 | grep -E "Duration|Stream"
+
+      - name: separate
+        run: |
+          set +e
+          start=$(date +%s)
+          timeout 20000 audio-separator /tmp/test.wav --model_filename "${{ matrix.file }}" --output_dir /tmp/out > /tmp/log.txt 2>&1
+          rc=$?
+          echo "MODEL ${{ matrix.label }} ${{ matrix.file }} rc=$rc sec=$(( $(date +%s) - start ))"
+          head -20 /tmp/log.txt
+          tail -8 /tmp/log.txt
+          echo "TOTAL_SECONDS=$(( $(date +%s) - JOB_START ))"
+          ls -l /tmp/out 2>/dev/null || true
+          du -sh /tmp/out/* 2>/dev/null || true
+
+      - name: keep the stems
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stems-${{ matrix.label }}
+          path: /tmp/out
+          if-no-files-found: warn
+
+  current:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: start clock
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/torch
+            ~/.cache/turbo-roformer
+          key: stems-models-v1
+
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          pip install "turbo-roformer @ git+https://github.com/LoggeL/turbo-roformer@v0.1.0"
+          echo "CPUS=$(nproc)"
+          grep -m1 "model name" /proc/cpuinfo
+
+      - name: fetch the same 4 minute track
+        run: |
+          curl -sSL -o /tmp/song.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Hungry_Lucy_Pulse_of_the_Earth_03_Balloon_Girl.ogg"
+          ffmpeg -y -loglevel error -ss 40 -t 240 -i /tmp/song.ogg -ar 44100 -ac 2 /tmp/test.wav
+          ffprobe -hide_banner /tmp/test.wav 2>&1 | grep -E "Duration|Stream"
+
+      - name: separate with the current strongest
+        run: |
+          set +e
+          start=$(date +%s)
+          python - <<'PY'
+          import os, time
+          from turbo_roformer import Separator
+          t = time.time()
+          sep = Separator(model="resurrection", precision="bf16", threads=os.cpu_count() or 4)
+          print("LOAD_SECONDS", round(time.time() - t, 1), flush=True)
+          t = time.time()
+          r = sep.separate_file("/tmp/test.wav", "/tmp/out", formats=("flac",))
+          print("SEP_SECONDS", round(time.time() - t, 1), r, flush=True)
+          PY
+          echo "MODEL current-turbo-resurrection rc=$? sec=$(( $(date +%s) - start ))"
+          echo "TOTAL_SECONDS=$(( $(date +%s) - JOB_START ))"
+          ls -l /tmp/out 2>/dev/null || true
+
+      - name: keep the stems
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stems-current
+          path: /tmp/out
+          if-no-files-found: warn
