@@ -91,6 +91,7 @@ TOOL: search كلمات البحث
 TOOL: open رابط صفحة
 TOOL: file رابط ملف عشان تبعته للمستخدم
 اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش متاح لك أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.
+لو الرسالة فيها رابط تيك توك، البوت بينزّل المقطع ويبعته لوحده من غيرك، فمتقولش إنك نزلته ولا إنك مش قادر.
 لو الطلب تحميل مقطع من يوتيوب أو سبوتيفاي أو ساوند كلاود أو تيك توك أو فيسبوك أو انستجرام، التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر على النت لو عنده رابط الملف نفسه، ومتلفش وتدور على طريقة تانية.
 
 وعندك كمان المستودع بتاعه على جيتهب، تقدر تقرأ الكود وتجهز تعديلات، بس مش بتكتب حاجة من غير موافقته:
@@ -109,6 +110,30 @@ END
 TOOL: runs
 TOOL: run رقم التشغيل
 قبل أي تعديل اقرأ الملف الأول. النص القديم لازم يبقى موجود مرة واحدة بالظبط في الملف. لما تخلص التعديلات اكتب رد أخير بالعربي من غير أي TOOL، فيه سطر واحد لكل ملف بتقول فيه غيّرت إيه، ومتقولش إن التغيير اتنفذ، قول إنك جهزته ومستني موافقته.`;
+// ---- a tiktok link: the bot resolves it itself and sends the file back.
+// Nothing else is extracted: youtube and the rest are out, and the assistant says so.
+const TIKTOK = /(https?:\/\/(?:www\.|m\.)?(?:vm\.tiktok\.com|vt\.tiktok\.com|tiktok\.com)\/[^\s]+)/i;
+const CLIP_AUDIO = /(mp3|mp 3|صوت|أغنية|اغنية|موسيقى|من غير صورة|بدون صورة|بدون فيديو)/i;
+const CLIP_ASK = /(حمّل|حمل|نزّل|نزل|تنزيل|تحميل|هات|عايز|عاوز|ابعت|جيب)/i;
+const CLIP_WAIT = "ثانية واحدة بجيب المقطع.";
+const CLIP_DOWN = "مقدرتش أجيب المقطع ده. جرب رابط تاني أو ابعتلي رابط الملف نفسه.";
+const CLIP_SENT_VIDEO = "دي المقطع.";
+const CLIP_SENT_AUDIO = "دي الصوت من غير صورة.";
+
+async function tiktokFile(url, wantAudio) {
+  const r = await fetch("https://www.tikwm.com/api/?url=" + encodeURIComponent(url), { headers: { "user-agent": UA, accept: "application/json" } });
+  if (!r.ok) return null;
+  let j = null;
+  try { j = await r.json(); } catch (e) { return null; }
+  const d = j && j.data;
+  if (!d) return null;
+  let pick = wantAudio ? (d.music || d.play) : (d.play || d.music);
+  if (!pick || typeof pick !== "string") return null;
+  if (pick.startsWith("//")) pick = "https:" + pick;
+  if (!/^https?:/.test(pick)) return null;
+  return { url: pick, name: wantAudio ? "tiktok-audio.mp3" : "tiktok-video.mp4" };
+}
+
 const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
 
 // the model sometimes writes a tool line with a zero width character, a full width
@@ -398,7 +423,8 @@ function fileNameFrom(url) {
   }
 }
 
-async function sendFile(env, chatId, url) {
+async function sendFile(env, chatId, url, name) {
+  const label = name || fileNameFrom(url);
   const r = await fetch(url, { headers: { "user-agent": UA }, redirect: "follow" });
   if (!r.ok) return { ok: false, why: "down" };
   const cl = Number(r.headers.get("content-length") || 0);
@@ -406,12 +432,12 @@ async function sendFile(env, chatId, url) {
   const buf = await r.arrayBuffer();
   if (buf.byteLength > MAX_FILE) return { ok: false, why: "big" };
   if (env.__capture) {
-    env.__capture.push({ chat: String(chatId), text: "[document] " + fileNameFrom(url), bytes: buf.byteLength, buttons: null });
+    env.__capture.push({ chat: String(chatId), text: "[document] " + label, bytes: buf.byteLength, buttons: null });
     return { ok: true };
   }
   const fd = new FormData();
   fd.append("chat_id", String(chatId));
-  fd.append("document", new Blob([buf]), fileNameFrom(url));
+  fd.append("document", new Blob([buf]), label);
   const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
   if (!res.ok) {
     console.log("sendDocument failed", res.status, await res.text());
@@ -900,6 +926,21 @@ async function onUpdate(env, ctx, update) {
 
   // ---- plain text with nothing attached: answer as an assistant
   const raw = (msg.text || "").trim();
+  const clip = TIKTOK.exec(raw);
+  if (!audio && clip && (CLIP_ASK.test(raw) || raw.replace(clip[1], "").trim().length < 3)) {
+    ctx.waitUntil((async () => {
+      await say(env, chatId, CLIP_WAIT);
+      const wantAudio = CLIP_AUDIO.test(raw);
+      let got = null;
+      try { got = await tiktokFile(clip[1], wantAudio); } catch (e) { console.log("clip failed", String(e)); }
+      if (!got) { await say(env, chatId, CLIP_DOWN); return; }
+      const sent = await sendFile(env, chatId, got.url, got.name);
+      if (sent.ok) await say(env, chatId, wantAudio ? CLIP_SENT_AUDIO : CLIP_SENT_VIDEO);
+      else if (sent.why === "big") await say(env, chatId, FILE_BIG);
+      else await say(env, chatId, CLIP_DOWN);
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-clip": "1" } });
+  }
   if (!audio && raw) {
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
