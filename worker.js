@@ -88,7 +88,24 @@ const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت ت�
 TOOL: search كلمات البحث
 TOOL: open رابط صفحة
 TOOL: file رابط ملف عشان تبعته للمستخدم
-اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش محتاج أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.`;
+اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش متاح لك أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.
+
+وعندك كمان المستودع بتاعه على جيتهب، تقدر تقرأ الكود وتجهز تعديلات، بس مش بتكتب حاجة من غير موافقته:
+TOOL: repo
+TOOL: read مسار الملف
+TOOL: edit مسار الملف
+FIND:
+النص القديم بالحرف زي ما هو في الملف
+TO:
+النص الجديد
+END
+TOOL: newfile مسار الملف
+CONTENT:
+محتوى الملف كامل
+END
+TOOL: runs
+TOOL: run رقم التشغيل
+قبل أي تعديل اقرأ الملف الأول. النص القديم لازم يبقى موجود مرة واحدة بالظبط في الملف. لما تخلص التعديلات اكتب رد أخير بالعربي من غير أي TOOL، فيه سطر واحد لكل ملف بتقول فيه غيّرت إيه، ومتقولش إن التغيير اتنفذ، قول إنك جهزته ومستني موافقته.`;
 const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
 
 const IMG_MODEL = "@cf/black-forest-labs/flux-1-schnell";
@@ -169,6 +186,119 @@ const MAX_FILE = 15 * 1024 * 1024;
 const TOOL_LINE = /^[ \t]*TOOL[ \t]*:[ \t]*(search|open|file)[ \t]+(.+)$/im;
 const FILE_BIG = "الملف ده أكبر من اللي أقدر أبعته. أقدر أبعت ملفات لحد ١٥ ميجا.";
 const FILE_DOWN = "مش قادر أنزّل الملف ده. جرب رابط تاني.";
+
+// ---- code: he asks for a change in his repo. The worker only reads and proposes;
+// nothing is written until he taps ينفّذ, and every write goes to a new branch plus a
+// pull request. There is no call anywhere in this file that writes to main, deletes
+// anything or force-pushes.
+const CODE_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*(repo|read|runs|run)(?:[ \t]+(.+))?$/im;
+const EDIT_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*edit[ \t]+(\S+)[ \t]*\r?\n[ \t]*FIND[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*TO[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*END[ \t]*$/im;
+const NEW_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*newfile[ \t]+(\S+)[ \t]*\r?\n[ \t]*CONTENT[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*END[ \t]*$/im;
+const NO_CHANGE = "مقدرتش أجهز التغيير ده.";
+const PENDING_GONE = "التغيير ده انتهت صلاحيته. اطلبه تاني.";
+
+function b64enc(s) {
+  const b = new TextEncoder().encode(String(s));
+  let t = "";
+  for (let i = 0; i < b.length; i++) t += String.fromCharCode(b[i]);
+  return btoa(t);
+}
+
+async function ghFetch(env, path, opts) {
+  const o = opts || {};
+  const h = {
+    authorization: "Bearer " + env.GITHUB_TOKEN,
+    accept: "application/vnd.github+json",
+    "user-agent": "stems-worker",
+    "x-github-api-version": "2022-11-28",
+  };
+  if (o.body) h["content-type"] = "application/json";
+  const r = await fetch("https://api.github.com" + path, {
+    method: o.method || "GET",
+    headers: h,
+    body: o.body ? JSON.stringify(o.body) : undefined,
+  });
+  const t = await r.text();
+  let j = null;
+  try { j = t ? JSON.parse(t) : null; } catch (e) {}
+  return { ok: r.ok, status: r.status, json: j };
+}
+
+function ghPath(p) {
+  return String(p || "").split("/").map(encodeURIComponent).join("/");
+}
+
+function safePath(p) {
+  const t = String(p || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!t || t.length > 200) return "";
+  if (t.startsWith("/") || t.indexOf("..") >= 0 || t.indexOf(" ") >= 0) return "";
+  return t;
+}
+
+async function repoTree(env) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/git/trees/main?recursive=1");
+  if (!r.ok || !r.json || !Array.isArray(r.json.tree)) return "";
+  return r.json.tree.filter((x) => x.type === "blob").map((x) => x.path).slice(0, 200).join("\n");
+}
+
+async function repoRead(env, path) {
+  if (!path) return null;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path) + "?ref=main");
+  if (!r.ok || !r.json || typeof r.json.content !== "string") return null;
+  return b64utf8(String(r.json.content).replace(/\n/g, ""));
+}
+
+async function makeBranch(env, name) {
+  if (!name || name === "main") return false;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/git/ref/heads/main");
+  const sha = r.ok && r.json && r.json.object && r.json.object.sha;
+  if (!sha) return false;
+  const c = await ghFetch(env, "/repos/" + env.REPO + "/git/refs", { method: "POST", body: { ref: "refs/heads/" + name, sha } });
+  return c.ok || c.status === 422;
+}
+
+async function putFile(env, branch, path, content, message) {
+  if (!branch || branch === "main" || !path) return false;
+  const cur = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path) + "?ref=" + encodeURIComponent(branch));
+  const body = { message: String(message || "bot: change").slice(0, 200), content: b64enc(content), branch };
+  if (cur.ok && cur.json && cur.json.sha) body.sha = cur.json.sha;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path), { method: "PUT", body });
+  return r.ok;
+}
+
+async function openPR(env, branch, title, body) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/pulls", {
+    method: "POST",
+    body: { title: String(title || "bot: change").slice(0, 200), head: branch, base: "main", body: String(body || "").slice(0, 2000) },
+  });
+  return r.ok && r.json && r.json.html_url ? r.json.html_url : "";
+}
+
+async function ghRuns(env) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs?per_page=5");
+  if (!r.ok || !r.json || !Array.isArray(r.json.workflow_runs)) return "";
+  return r.json.workflow_runs.map((w) => w.name + " | " + w.status + " | " + (w.conclusion || "-") + " | " + w.html_url).join("\n");
+}
+
+async function ghRun(env, id) {
+  const n = String(id || "").replace(/[^0-9]/g, "");
+  if (!n) return "";
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs/" + n);
+  if (!r.ok || !r.json) return "";
+  const j = r.json;
+  const out = [j.name + " | " + j.status + " | " + (j.conclusion || "-") + " | " + (j.html_url || "")];
+  const jobs = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs/" + n + "/jobs");
+  if (jobs.ok && jobs.json && Array.isArray(jobs.json.jobs)) {
+    for (const job of jobs.json.jobs.slice(0, 3)) {
+      for (const st of (job.steps || []).slice(0, 20)) out.push(job.name + " | " + st.name + " | " + st.status + " | " + (st.conclusion || "-"));
+    }
+  }
+  return out.join("\n");
+}
+
+function botBranch() {
+  return "bot/" + new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+}
 
 function b64utf8(s) {
   const bin = atob(s);
@@ -322,6 +452,8 @@ async function chatReply(env, chatId, text) {
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let answer = "";
   const notes = [];
+  const plan = {};
+  const pending = [];
   let sentFile = false;
   for (let round = 0; round < 4 && !answer; round++) {
     let draft = "";
@@ -334,10 +466,74 @@ async function chatReply(env, chatId, text) {
       }
     }
     if (!draft) break;
-    const tool = TOOL_LINE.exec(draft);
-    if (!tool) {
+    const ed = EDIT_TOOL.exec(draft);
+    const nf = ed ? null : NEW_TOOL.exec(draft);
+    const ct = (ed || nf) ? null : CODE_TOOL.exec(draft);
+    const tool = (ed || nf || ct) ? null : TOOL_LINE.exec(draft);
+    if (!ed && !nf && !ct && !tool) {
       answer = draft;
       break;
+    }
+    if (ed || nf) {
+      const path = safePath(ed ? ed[1] : nf[1]);
+      if (!path) {
+        notes.push("المسار مش مقبول. اكتب مسار جوه المستودع من غير مسافات ولا نقط.");
+        continue;
+      }
+      let cur = plan[path];
+      if (cur === undefined) {
+        try { cur = await repoRead(env, path); } catch (e) { cur = null; }
+      }
+      if (ed) {
+        const find = ed[2];
+        const repl = ed[3];
+        if (cur === null) {
+          notes.push("الملف " + path + " مش موجود في المستودع. استخدم TOOL: repo تشوف الملفات الموجودة.");
+          continue;
+        }
+        const at = cur.indexOf(find);
+        if (at < 0) {
+          notes.push("مش لاقي النص القديم في " + path + " بالحرف. اقرأ الملف تاني بـ TOOL: read " + path + " وانسخ النص زي ما هو.");
+          continue;
+        }
+        if (cur.indexOf(find, at + 1) >= 0) {
+          notes.push("النص القديم موجود أكتر من مرة في " + path + ". طوّله شوية عشان يبقى مرة واحدة.");
+          continue;
+        }
+        plan[path] = cur.slice(0, at) + repl + cur.slice(at + find.length);
+      } else {
+        if (cur !== null) {
+          notes.push("الملف " + path + " موجود بالفعل. استخدم TOOL: edit " + path + " بدل newfile.");
+          continue;
+        }
+        plan[path] = nf[2];
+      }
+      if (pending.indexOf(path) < 0) pending.push(path);
+      notes.push("تم تسجيل التغيير على " + path + ". لو خلصت كل التعديلات اكتب ردك الأخير بالعربي من غير أي TOOL.");
+      continue;
+    }
+    if (ct) {
+      const kind = ct[1].toLowerCase();
+      const arg = String(ct[2] || "").trim();
+      let note = "";
+      try {
+        if (kind === "repo") {
+          const tree = await repoTree(env);
+          note = "ملفات المستودع " + env.REPO + ":\n" + (tree || "مقدرتش أقرأ المستودع دلوقتي");
+        } else if (kind === "read") {
+          const body = await repoRead(env, safePath(arg));
+          note = body === null ? "الملف " + arg + " مش موجود في المستودع" : "محتوى " + arg + ":\n" + body.slice(0, 6000);
+        } else if (kind === "runs") {
+          note = "آخر تشغيلات جيتهب:\n" + ((await ghRuns(env)) || "مفيش تشغيلات");
+        } else {
+          note = "حالة التشغيل:\n" + ((await ghRun(env, arg)) || "مش لاقي التشغيل ده");
+        }
+      } catch (e) {
+        console.log("code tool failed", kind, String(e));
+        note = "الأداة دي فشلت دلوقتي. كمّل من غيرها أو جرب تاني.";
+      }
+      notes.push(note);
+      continue;
     }
     const kind = tool[1].toLowerCase();
     const arg = tool[2].trim();
@@ -362,6 +558,26 @@ async function chatReply(env, chatId, text) {
       }
     }
   }
+  // ---- he asked for a code change: hold it, show it, and wait for his tap
+  if (pending.length) {
+    const files = pending.map((path) => ({ path, content: plan[path] }));
+    const summary = String(answer || "").slice(0, 1500);
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+    try {
+      await env.STATE.put("pc:" + id, JSON.stringify({ id, files, summary, at: Date.now() }), { expirationTtl: 3600 });
+    } catch (e) {
+      console.log("pending write failed", String(e));
+      await say(env, chatId, NO_CHANGE);
+      return;
+    }
+    const branch = botBranch();
+    const head = "هجهز التغيير ده في المستودع " + env.REPO + ":\n\n" + files.map((f) => f.path).join("\n") + "\n\n" + (summary ? summary + "\n\n" : "") + "الفرع الجديد: " + branch + "\nعدد الملفات: " + files.length + "\n\nلو موافق اضغط ينفّذ. مش هيتكتب أي حاجة غير لما توافق.";
+    await say(env, chatId, head.slice(0, 3900), {
+      inline_keyboard: [[{ text: "ينفّذ", callback_data: "p:yes:" + id }, { text: "ألغِ", callback_data: "p:no:" + id }]],
+    });
+    return;
+  }
+
   if (!answer && sentFile) answer = "بعتلك الملف.";
   if (!answer && model.code !== CHAT_DEFAULT) {
     // the chosen model said nothing: answer with the default one so he always gets a reply
@@ -535,6 +751,7 @@ async function onUpdate(env, ctx, update) {
     const s = /^s:([fmqswdekxb])$/.exec(data);
     const c = /^c:([sa])$/.exec(data);
     const a = /^a:([a-z0-9]{1,6})$/.exec(data);
+    const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -552,6 +769,48 @@ async function onUpdate(env, ctx, update) {
         if (!model) return;
         await env.STATE.put("cpref", a[1]);
         await say(env, chatId, SAVED_AI + model.name + " من دلوقتي.");
+        return;
+      }
+      if (p2) {
+        const id = p2[2];
+        if (p2[1] === "no") {
+          try { await env.STATE.delete("pc:" + id); } catch (e) {}
+          await say(env, chatId, "تمام، مفيش أي تغيير.");
+          return;
+        }
+        let rec = null;
+        try { rec = await env.STATE.get("pc:" + id, "json"); } catch (e) {}
+        if (!rec || !Array.isArray(rec.files) || !rec.files.length) {
+          await say(env, chatId, PENDING_GONE);
+          return;
+        }
+        await say(env, chatId, "ماشي، بجهز الفرع.");
+        const branch = botBranch();
+        const made = await makeBranch(env, branch);
+        if (!made) {
+          await say(env, chatId, "مقدرتش أعمل الفرع على جيتهب. جرب تاني بعد شوية.");
+          return;
+        }
+        let written = 0;
+        for (const f of rec.files) {
+          let done = false;
+          try { done = await putFile(env, branch, f.path, f.content, "bot: " + String(rec.summary || "").split("\n")[0].slice(0, 60)); } catch (e) { console.log("put failed", String(e)); }
+          if (done) written++;
+        }
+        if (!written) {
+          await say(env, chatId, "الفرع اتعمل بس الملفات مكتوبتش. مش هبعت طلب دمج.");
+          return;
+        }
+        let url = "";
+        try {
+          url = await openPR(env, branch, "تغيير من المساعد: " + String(rec.summary || "").split("\n")[0].slice(0, 80), "طلب من صاحب المستودع عن طريق البوت.\n\n" + String(rec.summary || ""));
+        } catch (e) { console.log("pr failed", String(e)); }
+        try { await env.STATE.delete("pc:" + id); } catch (e) {}
+        if (url) {
+          await say(env, chatId, "خلصت. كتبت " + written + " ملف في الفرع " + branch + " وفتحت طلب دمج.\n" + url + "\nالكود اللي في main زي ما هو، مش هيتغير غير لما تدمج بنفسك.");
+        } else {
+          await say(env, chatId, "الملفات اتكتبت في الفرع " + branch + " بس طلب الدمج مفتحش. قولي وأنا أحاول تاني.");
+        }
         return;
       }
       if (!m) return;
