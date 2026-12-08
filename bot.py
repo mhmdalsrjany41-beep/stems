@@ -73,6 +73,7 @@ MODEL_SIX = "htdemucs_6s"        # demucs six stems - vocals plus each instrumen
 MODEL_KIM = "kim"                # Kim Vocal 2 - MDX-Net, clean vocal, quick
 MODEL_MDX = "mdx23c"             # MDX23C-8KFFT-InstVoc_HQ
 MODEL_MEL = "melband"            # Mel-Band Roformer kim_ft_unwa
+MODEL_SW = "roformer6"           # BS-Roformer SW - six stems in one pass, newer and better than htdemucs_6s
 MODEL_LABELS = {
     MODEL_FAST: "الأسرع",
     MODEL_FT: "المتوازن",
@@ -81,6 +82,7 @@ MODEL_LABELS = {
     MODEL_KIM: "كيم",
     MODEL_MDX: "MDX23C",
     MODEL_MEL: "ميل باند",
+    MODEL_SW: "ستة مسارات أعلى جودة",
 }
 # the three that run through audio-separator instead of demucs or turbo-roformer
 MODEL_AS_FILES = {
@@ -88,6 +90,9 @@ MODEL_AS_FILES = {
     MODEL_MDX: "MDX23C-8KFFT-InstVoc_HQ.ckpt",
     MODEL_MEL: "mel_band_roformer_kim_ft_unwa.ckpt",
 }
+# BS-Roformer SW writes six instruments in one pass. audio-separator downloads the
+# checkpoint and its config together; both are in its own model list.
+MODEL_SW_FILE = "BS-Roformer-SW.ckpt"
 
 
 # ---------------------------------------------------------------- telegram io
@@ -266,7 +271,7 @@ def pick_model(text):
     for code, name in (("model:f", MODEL_FAST), ("model:m", MODEL_FT),
                        ("model:q", MODEL_ROFORMER), ("model:s", MODEL_SIX),
                        ("model:k", MODEL_KIM), ("model:x", MODEL_MDX),
-                       ("model:b", MODEL_MEL)):
+                       ("model:b", MODEL_MEL), ("model:w", MODEL_SW)):
         if code in text:
             return name
     if "fast" in text or "سريع" in text:
@@ -478,11 +483,62 @@ def separate_six(chat_id, src, started):
     say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s." % (MODEL_LABELS[MODEL_SIX], arabic_span(time.time() - started)))
 
 
+def probe(path):
+    """Log duration and mean volume of a stem, so a silent or broken stem shows in the log."""
+    run = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-af", "volumedetect",
+                          "-f", "null", "-"], capture_output=True, text=True)
+    keep = [line.strip() for line in (run.stderr or "").splitlines()
+            if "Duration" in line or "mean_volume" in line]
+    print("probe %s: %s" % (pathlib.Path(path).name, " | ".join(keep)), flush=True)
+
+
+def separate_sw_six(chat_id, src, started):
+    """BS-Roformer SW: six instruments in one pass, then one file per instrument.
+
+    The same six stems htdemucs_6s writes, from a newer and much heavier model: every
+    stem scores higher (bass 14.6 against 10.0, drums 14.1 against 8.5, vocals 11.3
+    against 9.7 on the published SDR numbers), and guitar and piano are the reason to
+    reach for it. Overlap is pinned to 2 because every extra window is another full
+    forward pass, and this runs on a CPU runner.
+    """
+    out_dir = WORK / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = ["audio-separator", str(src), "--model_filename", MODEL_SW_FILE,
+           "--output_dir", str(out_dir), "--model_file_dir", str(MODEL_CACHE),
+           "--mdxc_overlap", "2"]
+    print("audio-separator:", " ".join(cmd), flush=True)
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    print(done.stdout[-3000:], flush=True)
+    if done.returncode != 0:
+        print(done.stderr[-2000:], flush=True)
+        raise RuntimeError("audio-separator failed rc=%s" % done.returncode)
+
+    found = [p for p in out_dir.rglob("*") if p.suffix.lower() in (".flac", ".wav", ".mp3")]
+    print("sw stems on disk: %s" % [p.name for p in found], flush=True)
+    print("sw separated in %.0f s" % (time.time() - started), flush=True)
+    sent = 0
+    for stem, caption in STEM_ORDER:
+        hit = next((p for p in found if re.search(r"\(%s\)" % stem, p.name, re.I)), None)
+        if not hit:
+            continue
+        probe(hit)
+        send_file(chat_id, package(hit, WORK / (stem + ".flac")), caption)
+        sent += 1
+    print("sw stems sent: %d" % sent, flush=True)
+    if sent < 2:
+        raise RuntimeError("BS-Roformer SW wrote no usable stems under %s" % out_dir)
+    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s."
+        % (MODEL_LABELS[MODEL_SW], arabic_span(time.time() - started)))
+
+
 def separate_and_send(chat_id, src, model, started):
     out_dir = WORK / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
     if model == MODEL_SIX:
         separate_six(chat_id, src, started)
+        return
+    if model == MODEL_SW:
+        separate_sw_six(chat_id, src, started)
         return
     if model == MODEL_ROFORMER:
         vocals, music = separate_quality(src, out_dir)
