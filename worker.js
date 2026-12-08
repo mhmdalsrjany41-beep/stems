@@ -1174,7 +1174,10 @@ async function chatReply(env, chatId, text) {
 }
 
 async function tg(env, method, payload) {
-  if (env.__capture) return true;
+  if (env.__capture) {
+    if (method === "deleteMessage") env.__capture.push({ chat: String(payload.chat_id), text: "[delete] " + payload.message_id, bytes: 0, buttons: null });
+    return true;
+  }
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1306,12 +1309,55 @@ const TTS_LANGS = [
   { code: "fa", label: "الفارسية" },
   { code: "pt", label: "البرتغالية" },
 ];
-const TTS_PICK_SVC = "اختار الخدمة. مايكروسوفت مش متاح من الشبكة اللي البوت شغال عليها دلوقتي، وشغال عليه.";
+const TTS_PICK_SVC = "اختار الخدمة.";
 const TTS_PICK_LANG = "اختار اللغة.";
 const TTS_PICK_VOICE = "اختار الصوت.";
 const TTS_ASK = "ابعت النص اللي عايز تحوّله لصوت. لو عايز تخرج اكتب /cancel.";
 const TTS_BUSY = "جاري تحويل النص، استنى شوية.";
 const TTS_FAILED = "مقدرتش أحوّل النص لصوت دلوقتي. ده النص زي ما هو:";
+const GEM_MODEL = "gemini-3.8-flash-tts";
+const GEM_PAGE = 10;
+const GEM_KEY_ASK = "ابعت مفتاح جيميني هنا في رسالة لوحدها. هحفظه وأمسح رسالتك على طول، ومش هيتكتب في أي رد.";
+const GEM_KEY_OK = "تم الحفظ بنجاح.";
+const GEM_KEY_BAD = "ده مش شكل مفتاح جيميني. ابعت المفتاح اللي بيبدأ بـ AIza تاني.";
+const GEM_KEY_ERR = "مقدرتش أحفظ المفتاح. جرب تاني.";
+const GEM_NOKEY = "مفيش مفتاح جيميني محفوظ. اضغط تحويل النص إلى كلام واختار جيميني.";
+const GEM_QUOTA = "حد جيميني المجاني خلص النهاردة، وهو 10 مقاطع في اليوم. ده النص زي ما هو:";
+const GEM_LONG = "النص طويل على جيميني، هحوّل أول 2000 حرف.";
+const GEM_PICK = "اختار صوت جيميني.";
+// the 30 prebuilt Gemini voices, the real voice name first so it stays visible
+const GEM_VOICES = [
+  { name: "Zephyr", desc: "مشرق" },
+  { name: "Puck", desc: "مرح" },
+  { name: "Charon", desc: "معلوماتي" },
+  { name: "Kore", desc: "ثابت" },
+  { name: "Fenrir", desc: "متحمس" },
+  { name: "Leda", desc: "شبابي" },
+  { name: "Orus", desc: "ثابت" },
+  { name: "Aoede", desc: "خفيف" },
+  { name: "Callirrhoe", desc: "هادي" },
+  { name: "Autonoe", desc: "مشرق" },
+  { name: "Enceladus", desc: "مهموس" },
+  { name: "Iapetus", desc: "واضح" },
+  { name: "Umbriel", desc: "هادي" },
+  { name: "Algieba", desc: "ناعم" },
+  { name: "Despina", desc: "ناعم" },
+  { name: "Erinome", desc: "واضح" },
+  { name: "Algenib", desc: "خشن" },
+  { name: "Rasalgethi", desc: "معلوماتي" },
+  { name: "Laomedeia", desc: "مرح" },
+  { name: "Achernar", desc: "ناعم" },
+  { name: "Alnilam", desc: "ثابت" },
+  { name: "Schedar", desc: "متوازن" },
+  { name: "Gacrux", desc: "ناضج" },
+  { name: "Pulcherrima", desc: "جسور" },
+  { name: "Achird", desc: "ودود" },
+  { name: "Zubenelgenubi", desc: "عادي" },
+  { name: "Vindemiatrix", desc: "رقيق" },
+  { name: "Sadachbia", desc: "حيوي" },
+  { name: "Sadaltager", desc: "مثقف" },
+  { name: "Sulafat", desc: "دافي" },
+];
 
 function ttsLangLabel(code) {
   const l = TTS_LANGS.find((x) => x.code === code);
@@ -1319,7 +1365,7 @@ function ttsLangLabel(code) {
 }
 
 function ttsSvcKeyboard() {
-  return { inline_keyboard: [[{ text: "جوجل", callback_data: "t:sv:g" }]] };
+  return { inline_keyboard: [[{ text: "جوجل", callback_data: "t:sv:g" }, { text: "جيميني", callback_data: "t:sv:m" }]] };
 }
 
 function ttsLangKeyboard() {
@@ -1330,12 +1376,93 @@ function ttsVoiceKeyboard(lang) {
   return { inline_keyboard: [[{ text: "جوجل " + ttsLangLabel(lang), callback_data: "t:vc:" + lang }]] };
 }
 
+function gemVoiceKeyboard(page) {
+  const rows = [];
+  const start = page * GEM_PAGE;
+  const end = Math.min(start + GEM_PAGE, GEM_VOICES.length);
+  for (let i = start; i < end; i++) {
+    rows.push([{ text: GEM_VOICES[i].name + " - " + GEM_VOICES[i].desc, callback_data: "t:gi:" + i }]);
+  }
+  const nav = [];
+  if (page > 0) nav.push({ text: "السابق", callback_data: "t:gv:" + (page - 1) });
+  if (end < GEM_VOICES.length) nav.push({ text: "التالي", callback_data: "t:gv:" + (page + 1) });
+  if (nav.length) rows.push(nav);
+  return { inline_keyboard: rows };
+}
+
+async function gemKey(env) {
+  try { return await env.STATE.get("gemkey"); } catch (e) { return null; }
+}
+
+// the key must never reach a log line, so anything key shaped is replaced first
+function scrubKey(s) {
+  return String(s || "").replace(/AIza[0-9A-Za-z_-]+/g, "[key]").slice(0, 200);
+}
+
+function b64Bytes(b64) {
+  const bin = atob(String(b64 || ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function gemVoicesPage(env, chatId, page) {
+  const total = Math.max(1, Math.ceil(GEM_VOICES.length / GEM_PAGE));
+  const p = Math.min(Math.max(0, page), total - 1);
+  await say(env, chatId, GEM_PICK + " صفحة " + (p + 1) + " من " + total + ".", gemVoiceKeyboard(p));
+}
+
+// one clip per call: the free tier allows 10 calls a day, so the text is capped
+async function geminiTts(env, text, voice) {
+  const key = await gemKey(env);
+  if (!key) return { err: "nokey" };
+  const body = {
+    contents: [{ parts: [{ text: String(text).slice(0, 2000) }] }],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    },
+  };
+  let r = null;
+  try {
+    r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + GEM_MODEL + ":generateContent", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    console.log("gemini fetch failed", scrubKey(e && e.message));
+    return { err: "net" };
+  }
+  if (r.status === 429) return { err: "quota" };
+  if (!r.ok) {
+    let t = "";
+    try { t = await r.text(); } catch (e) {}
+    console.log("gemini http", r.status, scrubKey(t));
+    return { err: "http" };
+  }
+  let j = null;
+  try { j = await r.json(); } catch (e) { return { err: "parse" }; }
+  const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+  const part = parts.find((x) => x && (x.inlineData || x.inline_data));
+  const d = part ? (part.inlineData || part.inline_data) : null;
+  if (!d || !d.data) {
+    console.log("gemini no audio");
+    return { err: "noaudio" };
+  }
+  return { ok: true, bytes: b64Bytes(d.data), mime: d.mimeType || d.mime_type || "audio/wav" };
+}
+
 async function ttsSaved(env) {
   let lang = null;
   let voice = null;
+  let svc = null;
+  let gvoice = null;
   try { lang = await env.STATE.get("ttslang"); } catch (e) {}
   try { voice = await env.STATE.get("ttsvoice"); } catch (e) {}
-  return { lang: lang || null, voice: voice || null };
+  try { svc = await env.STATE.get("ttssvc"); } catch (e) {}
+  try { gvoice = await env.STATE.get("gvoice"); } catch (e) {}
+  return { lang: lang || null, voice: voice || null, svc: svc || "g", gvoice: gvoice || null };
 }
 
 async function ttsArm(env, chatId) {
@@ -1344,10 +1471,17 @@ async function ttsArm(env, chatId) {
 
 async function ttsEntry(env, chatId) {
   const s = await ttsSaved(env);
-  if (s.lang && s.voice) {
+  if (s.svc === "m" && (await gemKey(env))) {
+    await ttsArm(env, chatId);
+    await say(env, chatId, "الصوت المختار: جيميني " + (s.gvoice || "Kore") + ".\n" + TTS_ASK, {
+      inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:ch" }]],
+    });
+    return;
+  }
+  if (s.svc !== "m" && s.lang && s.voice) {
     await ttsArm(env, chatId);
     await say(env, chatId, "الصوت المختار: " + s.voice + ".\n" + TTS_ASK, {
-      inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:sv:g" }]],
+      inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:ch" }]],
     });
     return;
   }
@@ -1404,30 +1538,58 @@ async function googleTts(text, lang) {
   return out;
 }
 
-async function sendAudioMp3(env, chatId, bytes, title) {
+async function sendAudioFile(env, chatId, bytes, title, mime, filename) {
   if (env.__capture) {
     env.__capture.push({ chat: String(chatId), text: "[audio] " + title, bytes: bytes.length, buttons: null });
     return true;
   }
-  try {
-    const fd = new FormData();
-    fd.append("chat_id", String(chatId));
-    fd.append("title", String(title).slice(0, 60));
-    fd.append("audio", new Blob([bytes], { type: "audio/mpeg" }), "voice.mp3");
-    const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendAudio", { method: "POST", body: fd });
-    if (!r.ok) console.log("sendAudio failed", r.status, await r.text());
-    return r.ok;
-  } catch (e) {
-    console.log("sendAudio error", String(e));
-    return false;
-  }
+  const send = async (method, field) => {
+    try {
+      const fd = new FormData();
+      fd.append("chat_id", String(chatId));
+      fd.append("title", String(title).slice(0, 60));
+      fd.append(field, new Blob([bytes], { type: mime }), filename);
+      const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, { method: "POST", body: fd });
+      if (!r.ok) console.log(method, "failed", r.status);
+      return r.ok;
+    } catch (e) {
+      console.log(method, "error", String(e));
+      return false;
+    }
+  };
+  if (await send("sendAudio", "audio")) return true;
+  return send("sendDocument", "document");
+}
+
+async function sendAudioMp3(env, chatId, bytes, title) {
+  return sendAudioFile(env, chatId, bytes, title, "audio/mpeg", "voice.mp3");
 }
 
 async function ttsConvert(env, chatId, text) {
   const s = await ttsSaved(env);
+  await say(env, chatId, TTS_BUSY);
+  if (s.svc === "m") {
+    const gv = s.gvoice || "Kore";
+    let clipped = String(text);
+    if (clipped.length > 2000) {
+      clipped = clipped.slice(0, 2000);
+      await say(env, chatId, GEM_LONG);
+    }
+    const out = await geminiTts(env, clipped, gv);
+    if (out.ok) {
+      const wav = String(out.mime || "").indexOf("wav") >= 0;
+      const sent = await sendAudioFile(env, chatId, out.bytes, "جيميني " + gv, out.mime, wav ? "voice.wav" : "voice.mp3");
+      if (sent) return;
+      await say(env, chatId, TTS_FAILED + "\n" + clipped.slice(0, 900));
+      return;
+    }
+    if (out.err === "quota") { await say(env, chatId, GEM_QUOTA + "\n" + clipped.slice(0, 900)); return; }
+    if (out.err === "nokey") { await say(env, chatId, GEM_NOKEY); return; }
+    await say(env, chatId, TTS_FAILED + "\n" + clipped.slice(0, 900));
+    return;
+  }
   const lang = s.lang || "ar";
   const voice = s.voice || "جوجل " + ttsLangLabel(lang);
-  await say(env, chatId, TTS_BUSY);
   const audio = await googleTts(text, lang);
   if (!audio) {
     await say(env, chatId, TTS_FAILED + "\n" + String(text).slice(0, 900));
@@ -1544,6 +1706,8 @@ async function onUpdate(env, ctx, update) {
     const tsv = /^t:sv:([a-z])$/.exec(data);
     const tlg = /^t:lg:([a-z]{2})$/.exec(data);
     const tvc = /^t:vc:([a-z]{2})$/.exec(data);
+    const tgv = /^t:gv:(\d+)$/.exec(data);
+    const tgi = /^t:gi:(\d+)$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -1605,8 +1769,34 @@ async function onUpdate(env, ctx, update) {
         }
         return;
       }
+      if (data === "t:ch") {
+        try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
+        return;
+      }
+      if (tgv) {
+        await gemVoicesPage(env, chatId, Number(tgv[1]));
+        return;
+      }
+      if (tgi) {
+        try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        const v = GEM_VOICES[Number(tgi[1])];
+        if (!v) { await gemVoicesPage(env, chatId, 0); return; }
+        try { await env.STATE.put("gvoice", v.name); } catch (e) {}
+        try { await env.STATE.put("ttssvc", "m"); } catch (e) {}
+        await ttsArm(env, chatId);
+        await say(env, chatId, "تم اختيار الصوت جيميني " + v.name + ". " + TTS_ASK);
+        return;
+      }
       if (tsv) {
-        try { await env.STATE.put("ttsvc", "g"); } catch (e) {}
+        try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        if (tsv[1] === "m") {
+          if (await gemKey(env)) { await gemVoicesPage(env, chatId, 0); return; }
+          try { await env.STATE.put("gemask:" + chatId, "1", { expirationTtl: 600 }); } catch (e) {}
+          await say(env, chatId, GEM_KEY_ASK);
+          return;
+        }
+        try { await env.STATE.put("ttssvc", "g"); } catch (e) {}
         await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard());
         return;
       }
@@ -1712,7 +1902,28 @@ async function onUpdate(env, ctx, update) {
   if (text.startsWith("/cancel")) {
     try { await env.STATE.delete("pfcur:" + chatId); } catch (e) {}
     try { await env.STATE.delete("ttsmode:" + chatId); } catch (e) {}
+    try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
     return reply("تمام، اتلغى.");
+  }
+
+  // ---- he is sending the Gemini key: take it, delete his message, never echo it
+  let gemask = null;
+  try { gemask = await env.STATE.get("gemask:" + chatId); } catch (e) {}
+  if (gemask && text && !text.startsWith("/")) {
+    const rawKey = String(msg.text || "").trim();
+    ctx.waitUntil((async () => {
+      if (msg.message_id) { try { await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id }); } catch (e) {} }
+      if (!/^AIza[0-9A-Za-z_-]{30,60}$/.test(rawKey)) {
+        await say(env, chatId, GEM_KEY_BAD);
+        return;
+      }
+      try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+      try { await env.STATE.put("gemkey", rawKey); } catch (e) { console.log("gemkey save failed"); await say(env, chatId, GEM_KEY_ERR); return; }
+      try { await env.STATE.put("ttssvc", "m"); } catch (e) {}
+      await say(env, chatId, GEM_KEY_OK);
+      await gemVoicesPage(env, chatId, 0);
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-gem": "1" } });
   }
 
   // ---- a voice note is the instruction itself: hear it, then treat it as typed text
