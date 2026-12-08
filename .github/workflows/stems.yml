@@ -45,6 +45,10 @@ on:
         description: Point the Telegram webhook at the Worker (1 = yes)
         required: false
         default: ""
+      sample:
+        description: A direct audio URL for a test run, instead of a Telegram file
+        required: false
+        default: ""
 
 # one message at a time: two runs would fight over the CPU
 concurrency:
@@ -81,7 +85,7 @@ jobs:
           echo
 
       - name: cache models and wheels
-        if: ${{ inputs.file_id != '' || inputs.link != '' }}
+        if: ${{ inputs.file_id != '' || inputs.link != '' || inputs.sample != '' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -91,11 +95,20 @@ jobs:
           key: stems-models-v1
 
       - name: ffmpeg
-        if: ${{ inputs.file_id != '' || inputs.link != '' }}
+        if: ${{ inputs.file_id != '' || inputs.link != '' || inputs.sample != '' }}
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
+      - name: fetch the test song
+        if: ${{ inputs.sample != '' }}
+        run: |
+          # test runs: a direct audio URL, so a dry run needs no Telegram file
+          mkdir -p /tmp/stems
+          curl -sSL -o /tmp/test.ogg "${{ inputs.sample }}"
+          ffmpeg -y -loglevel error -ss 40 -t 240 -i /tmp/test.ogg -ar 44100 -ac 2 /tmp/stems/test.wav
+          ffprobe -hide_banner /tmp/stems/test.wav 2>&1 | grep -E "Duration|Stream"
+
       - name: install
-        if: ${{ inputs.file_id != '' || inputs.link != '' }}
+        if: ${{ inputs.file_id != '' || inputs.link != '' || inputs.sample != '' }}
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
@@ -133,4 +146,5 @@ jobs:
           JOB_FILE_SIZE: ${{ inputs.file_size }}
           JOB_MIME: ${{ inputs.mime }}
           JOB_TEXT: ${{ inputs.text }}
+          JOB_SAMPLE: ${{ inputs.sample }}
         run: python job.py
