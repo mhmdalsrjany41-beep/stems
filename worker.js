@@ -46,7 +46,7 @@ const MODELS = [
   { code: "m", name: "htdemucs_ft", label: "htdemucs_ft متوازن سبع دقايق" },
   { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft أربع مسارات سبع دقايق" },
   { code: "q", name: "BS-Roformer", label: "BS-Roformer أقوى صوت ١٦ دقيقة" },
-  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW ست مسارات أعلى جودة وقته بيتقاس" },
+  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW ست مسارات أعلى جودة ٣٦ دقيقة" },
 ];
 const DEFAULT = "m";
 
