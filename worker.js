@@ -16,6 +16,7 @@ const START = `أهلاً 👋
 الأسرع: حوالي ٣ دقايق.
 المتوازن: حوالي ٨ دقايق. ده الافتراضي.
 الأقوى: من ٢٠ لـ ٤٠ دقيقة.
+الست مسارات: حوالي دقيقتين، وفيه نسخة أعلى جودة بتاخد وقت طويل أوي.
 
 الأوامر:
 /start بدء البوت
@@ -51,6 +52,7 @@ const MODELS = [
   { code: "m", name: "المتوازن", label: "متوازن - حوالي ٨ دقايق - قريب جدًا من الأقوى" },
   { code: "q", name: "الأقوى", label: "الأقوى - من ٢٠ لـ ٤٠ دقيقة - أنضف صوت" },
   { code: "s", name: "ستة مسارات", label: "ستة مسارات - حوالي دقيقتين - كل آلة لوحدها، والصوت أقل من المتوازن" },
+  { code: "w", name: "ستة مسارات أعلى جودة", label: "ستة مسارات أعلى جودة - بطيء جدًا (ساعة أو أكتر) - أنضف ست مسارات، وفيه جيتار وبيانو" },
 ];
 const DEFAULT = "m";
 
@@ -145,8 +147,8 @@ export default {
       }
       const t0 = Date.now();
       const data = String(cq.data || "");
-      const m = /^m:([fmqs]):([0-9a-f]{8,24})$/.exec(data);
-      const s = /^s:([fmqs])$/.exec(data);
+      const m = /^m:([fmqsw]):([0-9a-f]{8,24})$/.exec(data);
+      const s = /^s:([fmqsw])$/.exec(data);
       await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
       ctx.waitUntil((async () => {
         if (s) {
