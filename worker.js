@@ -43,6 +43,7 @@ const MODELS = [
   { code: "f", name: "htdemucs", label: "htdemucs أسرع دقيقتين" },
   { code: "s", name: "htdemucs_6s", label: "htdemucs_6s ست مسارات دقيقتين" },
   { code: "d", name: "htdemucs 4", label: "htdemucs أربع مسارات دقيقتين" },
+  { code: "k", name: "Kim Vocal 2", label: "Kim Vocal 2 صوت نضيف ٥ دقايق" },
   { code: "m", name: "htdemucs_ft", label: "htdemucs_ft متوازن سبع دقايق" },
   { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft أربع مسارات سبع دقايق" },
   { code: "q", name: "BS-Roformer", label: "BS-Roformer أقوى صوت ١٦ دقيقة" },
