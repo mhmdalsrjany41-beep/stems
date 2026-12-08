@@ -80,7 +80,9 @@ const CHAT_LIMITS = [8192, 4096, 2048];
 const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
 متعرفش اسم اللي بيكلمك، ومتسألوش عن اسمه، ومتناديهوش بأي اسم. لو هو قالك اسمه بنفسه استخدم الاسم ده في الردود اللي بعده بس.
 
-البوت ده بيفصل الصوت عن الموسيقى في الأغاني: بيشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، وبعدها بيختار الموديل من القايمة. لو السؤال عن البوت قوله الكلام ده.
+انت مش بوت فصل أغاني، انت مساعد عام. بترد على أي سؤال، وبتدور في النت، وبتفتح الصفحات، وبتنزّل ملفات مباشرة من النت وتبعتها للمستخدم كملفات.
+فيه كمان خاصية تانية في البوت اسمها فصل الصوت عن الموسيقى، بتشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، ودي حاجة زيادة في البوت مش شغلك انت.
+متقولش أبداً إنك مش قادر تدور في النت أو تجيب ملفات، لأنك بتقدر، ومتقولش إن وظيفتك بس فصل الصوت.
 طول ردك على قد اللي اتطلب بالظبط. لو طلب قصة أو شرح طويل اكتبه كامل من أوله لآخره من غير اختصار ومن غير ملخص، ولو طلب تلخيص لخص، ولو السؤال بسيط رد بجملة أو اتنين. ومتسيبش الرد ناقص في النص.
 ولو طلب منك صورة أو رسمة، اكتب أول حاجة في ردك سطر واحد بس بالشكل ده وبالإنجليزي: IMG: وصف تفصيلي للصورة، وبعدين سطر قصير للمستخدم بالعربي.
 ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.
@@ -89,6 +91,7 @@ TOOL: search كلمات البحث
 TOOL: open رابط صفحة
 TOOL: file رابط ملف عشان تبعته للمستخدم
 اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش متاح لك أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.
+لو الطلب تحميل مقطع من يوتيوب أو سبوتيفاي أو ساوند كلاود أو تيك توك أو فيسبوك أو انستجرام، التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر على النت لو عنده رابط الملف نفسه، ومتلفش وتدور على طريقة تانية.
 
 وعندك كمان المستودع بتاعه على جيتهب، تقدر تقرأ الكود وتجهز تعديلات، بس مش بتكتب حاجة من غير موافقته:
 TOOL: repo
@@ -107,6 +110,29 @@ TOOL: runs
 TOOL: run رقم التشغيل
 قبل أي تعديل اقرأ الملف الأول. النص القديم لازم يبقى موجود مرة واحدة بالظبط في الملف. لما تخلص التعديلات اكتب رد أخير بالعربي من غير أي TOOL، فيه سطر واحد لكل ملف بتقول فيه غيّرت إيه، ومتقولش إن التغيير اتنفذ، قول إنك جهزته ومستني موافقته.`;
 const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
+
+// the model sometimes writes a tool line with a zero width character, a full width
+// colon or a non breaking space. Normalise before parsing, and never let a tool line
+// reach the user as text.
+const PLATFORM = /(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|tiktok\.com|facebook\.com|fb\.watch|instagram\.com|twitter\.com)/i;
+const PLATFORM_WORD = /(يوتيوب|سبوتيفاي|سبوتي فاي|تيك توك|تيكتوك|فيسبوك|فيس بوك|انستجرام|إنستجرام|ساوند كلاود)/;
+const CLIP_NOTE = "الطلب ده عن تحميل مقطع من منصة زي يوتيوب أو سبوتيفاي أو تيك توك أو فيسبوك أو انستجرام. التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر لو عنده رابط الملف، ومتلفش وتدور على طريقة تانية.";
+
+function normDraft(t) {
+  return String(t || "")
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\uff1a/g, ":");
+}
+
+function stripTool(t) {
+  return String(t || "")
+    .replace(/^[ \t]*TOOL[ \t]*:[^\n]*$/gim, "")
+    .replace(/^[ \t]*(FIND|TO|CONTENT)[ \t]*:[ \t]*$/gim, "")
+    .replace(/^[ \t]*END[ \t]*$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 const IMG_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const IMG_LINE = /^[ \t]*IMG[ \t]*:[ \t]*(.+)$/im;
@@ -455,6 +481,9 @@ async function chatReply(env, chatId, text) {
   const plan = {};
   const pending = [];
   let sentFile = false;
+  let lastTool = "";
+  let lastFound = "";
+  if (PLATFORM.test(text) || PLATFORM_WORD.test(text)) notes.push(CLIP_NOTE);
   for (let round = 0; round < 4 && !answer; round++) {
     let draft = "";
     for (const lim of CHAT_LIMITS) {
@@ -466,6 +495,7 @@ async function chatReply(env, chatId, text) {
       }
     }
     if (!draft) break;
+    draft = normDraft(draft);
     const ed = EDIT_TOOL.exec(draft);
     const nf = ed ? null : NEW_TOOL.exec(draft);
     const ct = (ed || nf) ? null : CODE_TOOL.exec(draft);
@@ -537,14 +567,22 @@ async function chatReply(env, chatId, text) {
     }
     const kind = tool[1].toLowerCase();
     const arg = tool[2].trim();
+    const sig = kind + " " + arg;
+    if (sig === lastTool) {
+      answer = stripTool(draft);
+      if (!answer) notes.push("نفس الأداة اتكررت. اكتب الرد النهائي دلوقتي بالعربي من غير أي سطر TOOL.");
+      break;
+    }
+    lastTool = sig;
     if (kind === "search") {
       let found = "";
       try { found = await webSearch(arg); } catch (e) { console.log("search failed", String(e)); }
-      notes.push("نتيجة البحث عن: " + arg + "\n" + (found || "مفيش نتايج"));
+      if (found) lastFound = found;
+      notes.push("نتيجة البحث عن: " + arg + "\n" + (found || "مفيش نتايج") + "\n\nاكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL.");
     } else if (kind === "open") {
       let page = "";
       try { page = await readPage(arg); } catch (e) { console.log("open failed", String(e)); }
-      notes.push("محتوى الصفحة " + arg + ":\n" + (page || "الصفحة مش راضية تفتح"));
+      notes.push("محتوى الصفحة " + arg + ":\n" + (page || "الصفحة مش راضية تفتح") + "\n\nاكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL.");
     } else {
       let sent = { ok: false, why: "down" };
       try { sent = await sendFile(env, chatId, arg); } catch (e) { console.log("file failed", String(e)); }
@@ -578,16 +616,26 @@ async function chatReply(env, chatId, text) {
     return;
   }
 
+  if (!answer && notes.length) {
+    // the model kept calling tools: ask it once, plainly, for the answer in words
+    try {
+      answer = stripTool(await runChat(env, model.id, history, text, 2048, notes.concat(["اكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL ومن غير أي أداة."])));
+    } catch (e) {
+      console.log("final answer failed", String(e));
+    }
+  }
+  if (!answer && lastFound) answer = "دي نتايج البحث:\n" + lastFound;
   if (!answer && sentFile) answer = "بعتلك الملف.";
   if (!answer && model.code !== CHAT_DEFAULT) {
     // the chosen model said nothing: answer with the default one so he always gets a reply
     const fallback = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
     try {
-      answer = await runChat(env, fallback.id, history, text);
+      answer = stripTool(await runChat(env, fallback.id, history, text));
     } catch (e) {
       console.log("ai fallback failed", fallback.id, String(e));
     }
   }
+  answer = stripTool(answer);
   if (!answer) {
     await say(env, chatId, CHAT_DOWN);
     return;
