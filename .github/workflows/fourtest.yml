@@ -1,0 +1,46 @@
+name: fourtest
+
+# temporary check: the four-stem demucs run behind the bot's four-file options
+# writes drums, bass, other and vocals. Deleted once it has answered.
+
+on:
+  push:
+    paths:
+      - .github/workflows/fourtest.yml
+
+jobs:
+  four:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/torch
+          key: fourtest-v1
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          pip install demucs
+      - name: one minute of a real track
+        run: |
+          curl -sSL -o /tmp/song.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Hungry_Lucy_Pulse_of_the_Earth_03_Balloon_Girl.ogg"
+          ffmpeg -y -loglevel error -ss 40 -t 60 -i /tmp/song.ogg -ar 44100 -ac 2 /tmp/test.wav
+          ffprobe -hide_banner /tmp/test.wav 2>&1 | grep -E "Duration|Stream"
+      - name: four stems
+        run: |
+          start=$(date +%s)
+          python -m demucs -n htdemucs --shifts 0 -o /tmp/out /tmp/test.wav
+          echo "SECONDS=$(( $(date +%s) - start ))"
+          find /tmp/out -name '*.wav' | sort
+          for f in $(find /tmp/out -name '*.wav' | sort); do
+            echo "STEM $(basename $f) $(stat -c%s $f) bytes"
+          done
