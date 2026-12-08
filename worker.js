@@ -192,26 +192,16 @@ function stripHtml(h) {
     .trim();
 }
 
-async function bingSearch(q) {
-  const u = "https://www.bing.com/search?q=" + encodeURIComponent(q);
-  const r = await fetch(u, { headers: { "user-agent": UA, "accept-language": "ar,en;q=0.8" } });
+async function mwmblSearch(q) {
+  const u = "https://api.mwmbl.org/search/?s=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": "stems-bot/1.0" } });
   if (!r.ok) return "";
-  const html = (await r.text()).slice(0, 400000);
-  const items = html.match(/<li class="b_algo"[\s\S]*?<\/li>/g) || [];
+  const arr = await r.json();
   const out = [];
-  for (const it of items.slice(0, 6)) {
-    const m = /<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(it);
-    if (!m) continue;
-    let url = m[1];
-    const ck = /[?&]u=a1([^&]+)/.exec(url);
-    if (ck) {
-      try { url = b64utf8(decodeURIComponent(ck[1])); } catch (e) {}
-    }
-    const title = stripHtml(m[2]);
-    const snip = stripHtml((/<p[^>]*>([\s\S]*?)<\/p>/.exec(it) || [])[1] || "").slice(0, 220);
-    if (title && /^https?:/.test(url)) {
-      out.push((out.length + 1) + ") " + title + " - " + url + (snip ? " - " + snip : ""));
-    }
+  for (const it of (Array.isArray(arr) ? arr : []).slice(0, 6)) {
+    const title = (it.title || []).map((x) => x.value).join("").trim();
+    const snip = (it.extract || []).map((x) => x.value).join("").replace(/\s+/g, " ").trim().slice(0, 220);
+    if (it.url && title) out.push((out.length + 1) + ") " + title + " - " + it.url + (snip ? " - " + snip : ""));
   }
   return out.join("\n");
 }
@@ -227,7 +217,7 @@ async function wikiSearch(q) {
 
 async function webSearch(q) {
   let s = "";
-  try { s = await bingSearch(q); } catch (e) { console.log("bing failed", String(e)); }
+  try { s = await mwmblSearch(q); } catch (e) { console.log("mwmbl failed", String(e)); }
   if (!s) {
     try { s = await wikiSearch(q); } catch (e) { console.log("wiki failed", String(e)); }
   }
