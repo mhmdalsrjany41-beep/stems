@@ -83,7 +83,12 @@ const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت ت�
 البوت ده بيفصل الصوت عن الموسيقى في الأغاني: بيشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، وبعدها بيختار الموديل من القايمة. لو السؤال عن البوت قوله الكلام ده.
 طول ردك على قد اللي اتطلب بالظبط. لو طلب قصة أو شرح طويل اكتبه كامل من أوله لآخره من غير اختصار ومن غير ملخص، ولو طلب تلخيص لخص، ولو السؤال بسيط رد بجملة أو اتنين. ومتسيبش الرد ناقص في النص.
 ولو طلب منك صورة أو رسمة، اكتب أول حاجة في ردك سطر واحد بس بالشكل ده وبالإنجليزي: IMG: وصف تفصيلي للصورة، وبعدين سطر قصير للمستخدم بالعربي.
-ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.`;
+ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.
+عندك أدوات. لو محتاج معلومة من النت أو ملف، اكتب سطر لوحده كده بالظبط ومفيش أي كلام تاني في نفس السطر:
+TOOL: search كلمات البحث
+TOOL: open رابط صفحة
+TOOL: file رابط ملف عشان تبعته للمستخدم
+اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش محتاج أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.`;
 const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
 
 const IMG_MODEL = "@cf/black-forest-labs/flux-1-schnell";
@@ -103,9 +108,11 @@ function cleanAnswer(t) {
     .slice(0, 20000);
 }
 
-async function runChat(env, modelId, history, text, maxTokens) {
+async function runChat(env, modelId, history, text, maxTokens, notes) {
+  const messages = [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }];
+  for (const n of notes || []) messages.push({ role: "user", content: String(n).slice(0, 6000) });
   const out = await env.AI.run(modelId, {
-    messages: [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }],
+    messages,
     max_tokens: maxTokens || 2048,
     temperature: 0.6,
     chat_template_kwargs: { enable_thinking: false },
@@ -156,6 +163,116 @@ async function sendPhoto(env, chatId, bytes, caption) {
   return r.ok;
 }
 
+
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
+const MAX_FILE = 15 * 1024 * 1024;
+const TOOL_LINE = /^[ \t]*TOOL[ \t]*:[ \t]*(search|open|file)[ \t]+(.+)$/im;
+const FILE_BIG = "الملف ده أكبر من اللي أقدر أبعته. أقدر أبعت ملفات لحد ١٥ ميجا.";
+const FILE_DOWN = "مش قادر أنزّل الملف ده. جرب رابط تاني.";
+
+function b64utf8(s) {
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function stripHtml(h) {
+  return String(h || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function bingSearch(q) {
+  const u = "https://www.bing.com/search?q=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": UA, "accept-language": "ar,en;q=0.8" } });
+  if (!r.ok) return "";
+  const html = (await r.text()).slice(0, 400000);
+  const items = html.match(/<li class="b_algo"[\s\S]*?<\/li>/g) || [];
+  const out = [];
+  for (const it of items.slice(0, 6)) {
+    const m = /<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(it);
+    if (!m) continue;
+    let url = m[1];
+    const ck = /[?&]u=a1([^&]+)/.exec(url);
+    if (ck) {
+      try { url = b64utf8(decodeURIComponent(ck[1])); } catch (e) {}
+    }
+    const title = stripHtml(m[2]);
+    const snip = stripHtml((/<p[^>]*>([\s\S]*?)<\/p>/.exec(it) || [])[1] || "").slice(0, 220);
+    if (title && /^https?:/.test(url)) {
+      out.push((out.length + 1) + ") " + title + " - " + url + (snip ? " - " + snip : ""));
+    }
+  }
+  return out.join("\n");
+}
+
+async function wikiSearch(q) {
+  const u = "https://ar.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": "stems-bot/1.0" } });
+  if (!r.ok) return "";
+  const j = await r.json();
+  const hits = (j && j.query && j.query.search) || [];
+  return hits.map((h, i) => (i + 1) + ") " + h.title + " - https://ar.wikipedia.org/wiki/" + encodeURIComponent(String(h.title).replace(/ /g, "_")) + " - " + stripHtml(h.snippet || "").slice(0, 200)).join("\n");
+}
+
+async function webSearch(q) {
+  let s = "";
+  try { s = await bingSearch(q); } catch (e) { console.log("bing failed", String(e)); }
+  if (!s) {
+    try { s = await wikiSearch(q); } catch (e) { console.log("wiki failed", String(e)); }
+  }
+  return s;
+}
+
+async function readPage(url) {
+  const r = await fetch(url, { headers: { "user-agent": UA }, redirect: "follow" });
+  if (!r.ok) return "";
+  const ct = String(r.headers.get("content-type") || "");
+  const body = (await r.text()).slice(0, 300000);
+  if (ct.indexOf("html") >= 0) return stripHtml(body).slice(0, 4000);
+  return body.slice(0, 4000);
+}
+
+function fileNameFrom(url) {
+  try {
+    const p = new URL(url).pathname.split("/").filter(Boolean).pop() || "file";
+    return decodeURIComponent(p).slice(0, 80);
+  } catch (e) {
+    return "file";
+  }
+}
+
+async function sendFile(env, chatId, url) {
+  const r = await fetch(url, { headers: { "user-agent": UA }, redirect: "follow" });
+  if (!r.ok) return { ok: false, why: "down" };
+  const cl = Number(r.headers.get("content-length") || 0);
+  if (cl && cl > MAX_FILE) return { ok: false, why: "big" };
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength > MAX_FILE) return { ok: false, why: "big" };
+  if (env.__capture) {
+    env.__capture.push({ chat: String(chatId), text: "[document] " + fileNameFrom(url), bytes: buf.byteLength, buttons: null });
+    return { ok: true };
+  }
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  fd.append("document", new Blob([buf]), fileNameFrom(url));
+  const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
+  if (!res.ok) {
+    console.log("sendDocument failed", res.status, await res.text());
+    return { ok: false, why: "tg" };
+  }
+  return { ok: true };
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -214,14 +331,48 @@ async function chatReply(env, chatId, text) {
   const code = (await getChatPref(env)) || CHAT_DEFAULT;
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let answer = "";
-  for (const lim of CHAT_LIMITS) {
-    try {
-      answer = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text, lim));
-      if (answer) break;
-    } catch (e) {
-      console.log("ai failed", model.id, lim, String(e));
+  const notes = [];
+  let sentFile = false;
+  for (let round = 0; round < 4 && !answer; round++) {
+    let draft = "";
+    for (const lim of CHAT_LIMITS) {
+      try {
+        draft = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text, lim, notes));
+        if (draft) break;
+      } catch (e) {
+        console.log("ai failed", model.id, lim, String(e));
+      }
+    }
+    if (!draft) break;
+    const tool = TOOL_LINE.exec(draft);
+    if (!tool) {
+      answer = draft;
+      break;
+    }
+    const kind = tool[1].toLowerCase();
+    const arg = tool[2].trim();
+    if (kind === "search") {
+      let found = "";
+      try { found = await webSearch(arg); } catch (e) { console.log("search failed", String(e)); }
+      notes.push("نتيجة البحث عن: " + arg + "\n" + (found || "مفيش نتايج"));
+    } else if (kind === "open") {
+      let page = "";
+      try { page = await readPage(arg); } catch (e) { console.log("open failed", String(e)); }
+      notes.push("محتوى الصفحة " + arg + ":\n" + (page || "الصفحة مش راضية تفتح"));
+    } else {
+      let sent = { ok: false, why: "down" };
+      try { sent = await sendFile(env, chatId, arg); } catch (e) { console.log("file failed", String(e)); }
+      if (sent.ok) {
+        sentFile = true;
+        notes.push("الملف اتبعت للمستخدم خلاص. قوله إنه وصل في سطر واحد ومتبعتوش تاني.");
+      } else if (sent.why === "big") {
+        notes.push("الملف أكبر من ١٥ ميجا فمقدرتش أبعته. قول للمستخدم كده بصراحة في سطر واحد.");
+      } else {
+        notes.push("الملف مش راضي ينزل. قول للمستخدم كده في سطر واحد.");
+      }
     }
   }
+  if (!answer && sentFile) answer = "بعتلك الملف.";
   if (!answer && model.code !== CHAT_DEFAULT) {
     // the chosen model said nothing: answer with the default one so he always gets a reply
     const fallback = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
