@@ -769,6 +769,124 @@ async function buildApp(env, chatId, rec) {
   await say(env, chatId, APP_GO + (url ? "\n\nالتغيير في الفرع " + branch + " وطلب الدمج مفتوح:\n" + url : ""));
 }
 
+// ---- one file at a time: he sends a file, says what to change, approves, gets it back
+const FILE_START = "استلمت الملف. قولي عايز تغيّر فيه إيه وأنا أوريك التغيير قبل ما أعمله.";
+const FILE_BAD = "مقدرتش أجهز التغيير من كلامك. اكتبلي التغيير المطلوب في سطر واضح وأنا أوريك النتيجة قبل ما أعمله.";
+const FILE_GONE = "الملف ده انتهت صلاحيته. ابعته تاني وأنا أعدله.";
+const FILE_EDIT_BIG = "الملف ده كبير على التعديل. أقدر أعدل ملفات لحد ٣٠ ألف حرف.";
+const FILE_EDIT_MAX = 30000;
+const FILE_ASK = "عايز تغيّر فيه إيه؟ اكتبلي التغيير وأنا أوريك اللي هيتغير قبل ما أعمله. لو مش عايز حاجة اكتب /cancel.";
+
+const FILE_SYSTEM = `انت بتعدل ملف كود بيبعتهولك صاحبه. هتقرا الملف وكلامه عن التغيير اللي عايزه.
+ترد بالصيغة دي بالظبط ومن غير أي كلام تاني:
+WHY: سطر واحد بالعربي المصري بيقول غيّرت إيه
+FIND:
+النص القديم بالحرف زي ما هو في الملف
+TO:
+النص الجديد
+END
+لو محتاج أكتر من تعديل كرر FIND/TO/END لكل تعديل. النص القديم لازم يبقى موجود بالحرف مرة واحدة في الملف. متكتبش أي شرح بره الصيغة دي ومتكتبش الملف كله.`;
+
+function looksText(name, mime) {
+  const m = String(mime || "").toLowerCase();
+  if (m.indexOf("text/") === 0) return true;
+  if (/json|javascript|xml|yaml|python|sql|shell|x-sh|x-python/.test(m)) return true;
+  return /\.(js|mjs|cjs|ts|tsx|jsx|py|html|htm|css|json|md|txt|yml|yaml|java|kt|c|h|cpp|cs|php|rb|go|rs|sh|sql|xml|ini|toml|cfg|conf|gradle)$/i.test(String(name || ""));
+}
+
+async function tgFileText(env, fileId) {
+  const info = await tgJson(env, "getFile", { file_id: String(fileId) });
+  const path = info && info.result && info.result.file_path;
+  if (!path) return null;
+  let r = null;
+  try { r = await fetch("https://api.telegram.org/file/bot" + env.TELEGRAM_BOT_TOKEN + "/" + path); } catch (e) { return null; }
+  if (!r || !r.ok) return null;
+  let buf = null;
+  try { buf = await r.arrayBuffer(); } catch (e) { return null; }
+  if (!buf || !buf.byteLength) return null;
+  try { return new TextDecoder().decode(buf); } catch (e) { return null; }
+}
+
+function parseEdits(out) {
+  const txt = String(out || "");
+  const whyM = /WHY\s*:\s*([^\n]+)/i.exec(txt);
+  const why = whyM ? whyM[1].trim() : "";
+  const edits = [];
+  const re = /FIND\s*:\s*\n([\s\S]*?)\n\s*TO\s*:\s*\n([\s\S]*?)\n\s*END\b/gi;
+  let m;
+  while ((m = re.exec(txt))) {
+    const f = m[1];
+    const r = m[2];
+    if (f.length && f !== r) edits.push({ find: f, replace: r });
+  }
+  if (!edits.length) return null;
+  return { why, edits };
+}
+
+async function sendDocText(env, chatId, name, content) {
+  const buf = new TextEncoder().encode(content);
+  if (env.__capture) {
+    env.__capture.push({ chat: String(chatId), text: "[document] " + name, bytes: buf.byteLength, body: content, buttons: null });
+    return true;
+  }
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  fd.append("document", new Blob([buf], { type: "text/plain; charset=utf-8" }), String(name || "file.txt"));
+  try {
+    const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
+    if (!res.ok) { console.log("file sendDocument failed", res.status, await res.text()); return false; }
+  } catch (e) { console.log("file sendDocument threw", String(e)); return false; }
+  return true;
+}
+
+async function startFileEdit(env, chatId, id, ask) {
+  let rec = null;
+  try { rec = await env.STATE.get("pf:" + id, "json"); } catch (e) {}
+  if (!rec || !rec.content) { await say(env, chatId, FILE_GONE); return; }
+  const code = (await getChatPref(env)) || CHAT_DEFAULT;
+  const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
+  let out = "";
+  try {
+    const r = await env.AI.run(model.id, {
+      messages: [
+        { role: "system", content: FILE_SYSTEM },
+        { role: "user", content: "الملف اسمه " + String(rec.name || "file") + ":\n" + String(rec.content).slice(0, 30000) + "\n\nالتغيير المطلوب: " + String(ask || "").slice(0, 800) },
+      ],
+      max_tokens: 1500,
+      temperature: 0.2,
+    });
+    out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
+  } catch (e) { console.log("file edit model failed", String(e)); }
+  const plan = parseEdits(out);
+  if (!plan) { await say(env, chatId, FILE_BAD); return; }
+  let content = String(rec.content);
+  const shown = [];
+  for (const e of plan.edits) {
+    const at = content.indexOf(e.find);
+    if (at < 0 || content.indexOf(e.find, at + 1) >= 0) { await say(env, chatId, FILE_BAD); return; }
+    shown.push(e);
+    content = content.slice(0, at) + e.replace + content.slice(at + e.find.length);
+  }
+  const id2 = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  try {
+    await env.STATE.put("pfd:" + id2, JSON.stringify({ name: String(rec.name || "file.txt"), content, why: plan.why, at: Date.now() }), { expirationTtl: 3600 });
+  } catch (e) {
+    console.log("file pending failed", String(e));
+    await say(env, chatId, FILE_BAD);
+    return;
+  }
+  const lines = [];
+  if (plan.why) lines.push(plan.why);
+  for (const e of shown.slice(0, 4)) {
+    lines.push("قبل: " + e.find.replace(/\s+/g, " ").trim().slice(0, 200));
+    lines.push("بعد: " + e.replace.replace(/\s+/g, " ").trim().slice(0, 200));
+  }
+  lines.push("هبعتلك الملف بعد التعديل لو موافق. اضغط ينفّذ.");
+  await say(env, chatId, lines.join("\n").slice(0, 3900), {
+    inline_keyboard: [[{ text: "ينفّذ", callback_data: "pf:yes:" + id2 }, { text: "ألغِ", callback_data: "pf:no:" + id2 }]],
+  });
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -1196,6 +1314,7 @@ async function onUpdate(env, ctx, update) {
     const a = /^a:([a-z0-9]{1,6})$/.exec(data);
     const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const ap = /^ap:(yes|no):([0-9a-f]{8,16})$/.exec(data);
+    const pf = /^pf:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -1257,6 +1376,23 @@ async function onUpdate(env, ctx, update) {
         }
         return;
       }
+      if (pf) {
+        const id = pf[2];
+        if (pf[1] === "no") {
+          try { await env.STATE.delete("pfd:" + id); } catch (e) {}
+          try { await env.STATE.delete("pfcur:" + chatId); } catch (e) {}
+          await say(env, chatId, "تمام، مفيش أي تغيير.");
+          return;
+        }
+        let rec = null;
+        try { rec = await env.STATE.get("pfd:" + id, "json"); } catch (e) {}
+        if (!rec || !rec.content) { await say(env, chatId, FILE_GONE); return; }
+        const ok = await sendDocText(env, chatId, rec.name, rec.content);
+        try { await env.STATE.delete("pfd:" + id); } catch (e) {}
+        try { await env.STATE.delete("pfcur:" + chatId); } catch (e) {}
+        await say(env, chatId, ok ? "اتعدل وبعتهولك: " + rec.name : "التعديل جاهز بس تيليجرام رفض يبعت الملف.");
+        return;
+      }
       if (ap) {
         const id = ap[2];
         if (ap[1] === "no") {
@@ -1304,6 +1440,10 @@ async function onUpdate(env, ctx, update) {
   if (text.startsWith("/change_model") || text.startsWith("/model") || text.startsWith("/models")) {
     return reply(PICK_CAT, catKeyboard());
   }
+  if (text.startsWith("/cancel")) {
+    try { await env.STATE.delete("pfcur:" + chatId); } catch (e) {}
+    return reply("تمام، لغيت الملف اللي كان مفتوح.");
+  }
 
   // ---- a voice note is a question to the assistant: hear it, then answer it
   if (msg.voice && msg.voice.file_id) {
@@ -1316,6 +1456,22 @@ async function onUpdate(env, ctx, update) {
       await chatReply(env, chatId, heard);
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-voice": "1" } });
+  }
+
+  // ---- a text or code file: keep it, then ask what to change
+  if (msg.document && msg.document.file_id && looksText(msg.document.file_name, msg.document.mime_type)) {
+    ctx.waitUntil((async () => {
+      const content = await tgFileText(env, msg.document.file_id);
+      if (content === null) { await say(env, chatId, "مقدرتش أقرا الملف ده. ابعته تاني."); return; }
+      if (content.length > FILE_EDIT_MAX) { await say(env, chatId, FILE_EDIT_BIG); return; }
+      const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+      try {
+        await env.STATE.put("pf:" + id, JSON.stringify({ name: String(msg.document.file_name || "file.txt"), content, at: Date.now() }), { expirationTtl: 7200 });
+        await env.STATE.put("pfcur:" + chatId, id, { expirationTtl: 7200 });
+      } catch (e) { console.log("file store failed", String(e)); }
+      await say(env, chatId, FILE_START + "\n" + FILE_ASK);
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-file": "1" } });
   }
 
   // an uploaded audio file stays a track to separate
@@ -1347,6 +1503,15 @@ async function onUpdate(env, ctx, update) {
   }
 
   if (!audio && raw) {
+    let curId = null;
+    try { curId = await env.STATE.get("pfcur:" + chatId); } catch (e) {}
+    if (curId) {
+      ctx.waitUntil((async () => {
+        await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+        await startFileEdit(env, chatId, curId, raw);
+      })());
+      return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-edit": "1" } });
+    }
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       await chatReply(env, chatId, raw);
