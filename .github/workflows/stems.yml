@@ -103,14 +103,14 @@ jobs:
           pip install numpy demucs yt-dlp
 
       - name: cache the audio separator models
-        if: ${{ inputs.text == 'model:k' || inputs.text == 'model:x' || inputs.text == 'model:b' }}
+        if: ${{ inputs.text == 'model:k' || inputs.text == 'model:x' || inputs.text == 'model:b' || inputs.text == 'model:w' }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/asmodels
           key: asmodels-v1
 
       - name: install audio separator
-        if: ${{ inputs.text == 'model:k' || inputs.text == 'model:x' || inputs.text == 'model:b' }}
+        if: ${{ inputs.text == 'model:k' || inputs.text == 'model:x' || inputs.text == 'model:b' || inputs.text == 'model:w' }}
         run: |
           # only when one of those models is picked, so the fast choices stay fast.
           # torchvision must come from the same CPU index as torch, or its nms
