@@ -1192,7 +1192,7 @@ async function onUpdate(env, ctx, update) {
     const data = String(cq.data || "");
     const m = /^m:([fmqswdekxb]):([0-9a-f]{8,24})$/.exec(data);
     const s = /^s:([fmqswdekxb])$/.exec(data);
-    const c = /^c:([sa])$/.exec(data);
+    const c = /^c:([sap])$/.exec(data);
     const a = /^a:([a-z0-9]{1,6})$/.exec(data);
     const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const ap = /^ap:(yes|no):([0-9a-f]{8,16})$/.exec(data);
