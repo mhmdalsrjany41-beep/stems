@@ -40,13 +40,13 @@ DRY = os.environ.get("JOB_DRY", "").strip() == "1"   # test runs: print instead 
 
 ACK = "الأغنية وصلت للسيرفر وبفصلها دلوقتي."
 TOO_BIG = "الملف أكبر من ٢٠ ميجا، وتليجرام مش بيسمحلي أسحبه. ابعته MP3 أو M4A."
-NOT_AUDIO = "ابعتلي الأغنية كملف صوت (MP3 أو M4A)، أو لينك يوتيوب، وأنا أفصلك الصوت عن الموسيقى."
+NOT_AUDIO = "ابعتلي الأغنية كملف صوت MP3 أو M4A أو لينك يوتيوب وأنا أفصلك الصوت عن الموسيقى."
 LINK_FETCHING = "بجيب اللينك دلوقتي، استنى شوية."
-LINK_BAD = "اللينك ده مش راضي يفتح عندي. اتأكد منه، أو ابعت الملف نفسه."
-LINK_DOWNLOAD_FAILED = ("التحميل فشل. المشكلة في اللينك مش في الأغنية: يوتيوب بيرفض سيرفرات زي اللي شغال "
+LINK_BAD = "اللينك ده مش راضي يفتح عندي. اتأكد منه أو ابعت الملف نفسه."
+LINK_DOWNLOAD_FAILED = ("التحميل فشل. المشكلة في اللينك مش في الأغنية. يوتيوب بيرفض سيرفرات زي اللي شغال "
                         "عليها البوت. ابعت الملف نفسه بدل اللينك وأنا هفصله عادي.")
-LINK_TOO_LONG = "الأغنية أطول من ١٥ دقيقة، وده هياخد وقت طويل أوي. جرب حاجة أقصر أو ابعت الملف."
-LINK_CHOOSE = "لقيت: %s. المدة: %s.\nاختار واحد من التلاتة:"
+LINK_TOO_LONG = "الأغنية أطول من ١٥ دقيقة وده هياخد وقت طويل أوي. جرب حاجة أقصر أو ابعت الملف."
+LINK_CHOOSE = "لقيت %s. المدة %s.\nاختار واحد من التلاتة."
 LINK_NO_MENU = "اللينك ده مافيهوش حاجة أقدر أنزّلها. جرب لينك تاني أو ابعت الملف."
 LINK_CHOICE_BIG = ("الاختيار ده أكبر من ٥٠ ميجا، وتلجرام مش هيقبله. جرب اختيار أصغر، "
                    "أو ابعت لينك أغنية أقصر.")
@@ -59,11 +59,11 @@ YDL_CLIENTS = ("tv,web_safari", "default")   # datacenter-friendly first, plain 
 ORPHAN_MSG = ("حاولت أفصل اللي بعتّه قبل كده ومكمّلتش. لو الملفين وصلوك، تجاهل الرسالة دي. "
               "لو مجوش، ابعتهالي تاني.")
 FAILED = "حصلت مشكلة وأنا بفصل الأغنية. ابعتهالي تاني."
-CAPTION_VOCALS = "🎤 الصوت لوحده"
-CAPTION_MUSIC = "🎵 الموسيقى لوحدها"
-CAPTION_VIDEO = "🎬 الملف زي ما طلبته"
-STEM_ORDER = (("vocals", "🎤 الصوت"), ("drums", "🥁 الدرامز"), ("bass", "🎸 الباص"),
-              ("guitar", "🎸 الجيتار"), ("piano", "🎹 البيانو"), ("other", "🎼 الباقي"))
+CAPTION_VOCALS = "الصوت لوحده"
+CAPTION_MUSIC = "الموسيقى لوحدها"
+CAPTION_VIDEO = "الملف زي ما طلبته"
+STEM_ORDER = (("vocals", "الصوت"), ("drums", "الدرامز"), ("bass", "الباص"),
+              ("guitar", "الجيتار"), ("piano", "البيانو"), ("other", "الباقي"))
 
 # the three tiers the Worker's picker offers
 MODEL_ROFORMER = "roformer"      # BS-Roformer resurrection - best quality
@@ -485,7 +485,7 @@ def separate_six(chat_id, src, started):
         send_file(chat_id, package(found, WORK / (stem + ".flac")), caption)
         sent += 1
     print("six stems sent: %d" % sent, flush=True)
-    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s." % (MODEL_LABELS[MODEL_SIX], arabic_span(time.time() - started)))
+    say(chat_id, "خلصت. الموديل %s. المدة %s." % (MODEL_LABELS[MODEL_SIX], arabic_span(time.time() - started)))
 
 
 def probe(path):
@@ -532,7 +532,7 @@ def separate_sw_six(chat_id, src, started):
     print("sw stems sent: %d" % sent, flush=True)
     if sent < 2:
         raise RuntimeError("BS-Roformer SW wrote no usable stems under %s" % out_dir)
-    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s."
+    say(chat_id, "خلصت. الموديل %s. المدة %s."
         % (MODEL_LABELS[MODEL_SW], arabic_span(time.time() - started)))
 
 
@@ -559,7 +559,7 @@ def separate_four(chat_id, src, started, model):
     print("four stems sent: %d" % sent, flush=True)
     if sent < 2:
         raise RuntimeError("demucs wrote no usable stems under %s" % out_dir)
-    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s."
+    say(chat_id, "خلصت. الموديل %s. المدة %s."
         % (MODEL_LABELS[model], arabic_span(time.time() - started)))
 
 
@@ -586,7 +586,7 @@ def separate_and_send(chat_id, src, model, started):
     send_file(chat_id, package(vocals, WORK / "vocals.flac"), CAPTION_VOCALS)
     send_file(chat_id, package(music, WORK / "music.flac"), CAPTION_MUSIC)
     took = time.time() - started
-    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s." % (MODEL_LABELS[model], arabic_span(took)))
+    say(chat_id, "خلصت. الموديل %s. المدة %s." % (MODEL_LABELS[model], arabic_span(took)))
 
 
 def handle(update, state):
@@ -662,7 +662,7 @@ def handle(update, state):
         is_video = str(fmt.get("vcodec") or "none") != "none"
         if is_video:
             send_file(chat_id, got, CAPTION_VIDEO)
-            say(chat_id, "خلصت. الملف: %s. المدة الفعلية: %s." % (label, arabic_span(time.time() - (tap_start(update_id) or time.time()))))
+            say(chat_id, "خلصت. الملف %s. المدة %s." % (label, arabic_span(time.time() - (tap_start(update_id) or time.time()))))
             state["done"][str(update_id)] = "video"
             return
         src = WORK / "in.wav"
