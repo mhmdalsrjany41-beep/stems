@@ -497,6 +497,504 @@ async function sendFile(env, chatId, url, name) {
   }
   const label = withExt(name || cdName(r.headers.get("content-disposition")) || fileNameFrom(clean), ct);
   const cl = Number(r.headers.get("content-length") || 0);
+//
+// Telegram webhook -> this Worker.
+//   /start, /help, /change_model, "not audio", "too big" -> answered here, one Telegram call.
+//   /change_model asks the category first (separation or assistant), then the models in it.
+//   a plain text message -> answered by Workers AI (the chosen assistant model), last few turns kept in KV
+//   the assistant can also make a picture: it answers with an IMG line and this Worker renders it
+//   a song, no saved choice -> separation picker (inline buttons, one per line); the tap starts the run
+//   a song, saved choice    -> starts at once with the saved model
+//
+// Secrets: TELEGRAM_BOT_TOKEN, HOOK_SECRET, GITHUB_TOKEN
+// Bindings: STATE (KV), AI (Workers AI)
+// Vars:    REPO, WORKFLOW, OWNER_CHAT_ID
+// KV:      STATE - pending songs (24 h), the saved separation model (pref), the saved assistant model (cpref)
+
+const START = `أهلاً.
+ابعتلي ملف الأغنية MP3 أو M4A لحد ٢٠ ميجا وأنا أبعتلك المسارات اللي تختارها.
+وتقدر تكلمني في أي وقت وأنا أرد عليك، ولو طلبت مني صورة أعملهالك وأبعتهالك.
+
+اختار الموديل من القائمة وكل واحد مكتوب جنبه وقته لأغنية ٤ دقايق.
+
+الأوامر
+/start بدء البوت
+/change_model تغيير الموديل
+/help المساعدة`;
+
+const HELP = `إزاي تستعملني.
+
+ابعت الأغنية كملف صوت MP3 أو M4A والحد الأقصى ٢٠ ميجا.
+أول ما توصل برد عليك إنها وصلت.
+بعدها تختار الموديل من القائمة وكل واحد مكتوب جنبه وقته.
+عايز تغيّر الموديل اكتب /change_model وأنا أسألك الأول تختار الفئة، عزل الموسيقى ولا المساعد الذكي، وبعدها تختار الموديل من الفئة دي.
+مش لازم تسيب التطبيق مفتوح والملفات هتوصلك عادي.
+ولو عايز تسألني في أي حاجة اكتبلي عادي وأنا أرد عليك، ولو قلتلي اعمل لي صورة أنا أعملهالك وأبعتهالك.`;
+
+const NOT_AUDIO = "ابعتلي الأغنية كملف صوت MP3 أو M4A وأنا أفصلك الصوت عن الموسيقى.";
+const TOO_BIG = "الملف أكبر من ٢٠ ميجا وتلجرام مش بيسمحلي أسحبه. ابعته MP3 أو M4A.";
+const FAILED = "البوت مش شغال دلوقتي فيه مشكلة في حساب جيتهب. مش هقدر أفصلك أغاني لحد ما تتحل.";
+const PICK = "وصلت الأغنية. اختار الموديل.";
+const PICK_DEFAULT = "اختار الموديل اللي هستخدمه من دلوقتي. هفتكره ومش هسألك تاني. تقدر تغيّره بـ /change_model.";
+const PICK_CAT = "اختار الفئة الأول. عزل الموسيقى ولا المساعد الذكي.";
+const PICK_SEP = "اختار موديل عزل الموسيقى.";
+const PICK_AI = "اختار موديل المساعد الذكي.";
+const SAVED = "تمام. هستخدم ";
+const SAVED_AI = "تمام. المساعد هيشتغل بـ ";
+const STALE = "الأغنية دي بقت قديمة عندي. ابعتها تاني.";
+
+const MAX_DOWNLOAD = 20 * 1024 * 1024;
+
+const MODELS = [
+  // the real model name first, then what comes out, then the time measured on his
+  // runner for a 4-minute song. Plain words only: no separators, no symbols.
+  { code: "f", name: "htdemucs", label: "htdemucs أسرع دقيقتين" },
+  { code: "s", name: "htdemucs_6s", label: "htdemucs_6s ست مسارات دقيقتين" },
+  { code: "d", name: "htdemucs 4", label: "htdemucs أربع مسارات دقيقتين" },
+  { code: "k", name: "Kim Vocal 2", label: "Kim Vocal 2 صوت نضيف ٥ دقايق" },
+  { code: "m", name: "htdemucs_ft", label: "htdemucs_ft متوازن سبع دقايق" },
+  { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft أربع مسارات سبع دقايق" },
+  { code: "q", name: "BS-Roformer", label: "BS-Roformer أقوى صوت ١٦ دقيقة" },
+  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW ست مسارات أعلى جودة ٣٦ دقيقة" },
+];
+const DEFAULT = "m";
+
+const CATS = [
+  { code: "s", label: "عزل الموسيقى" },
+  { code: "a", label: "المساعد الذكي" },
+];
+
+// ---- chat: a plain text message is answered by Workers AI, no song involved.
+// The label is the real model name, then how fast it answers, measured from his own chat.
+const CHAT_MODELS = [
+  { code: "g", id: "@cf/google/gemma-4-26b-a4b-it", name: "Gemma 4", label: "Gemma 4 رد ٣ ثواني" },
+  { code: "q", id: "@cf/qwen/qwen3.8-27b", name: "Qwen 3.8 27B", label: "Qwen 3.8 27B أسرع رد ثانية" },
+  { code: "l", id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B", label: "Llama 4 Scout 17B رد ثانيتين" },
+  { code: "t", id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Llama 3.3 70B", label: "Llama 3.3 70B رد ثانيتين" },
+];
+const CHAT_DEFAULT = "g";
+const CHAT_TURNS = 6;
+const CHAT_LIMITS = [8192, 4096, 2048];
+const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
+متعرفش اسم اللي بيكلمك، ومتسألوش عن اسمه، ومتناديهوش بأي اسم. لو هو قالك اسمه بنفسه استخدم الاسم ده في الردود اللي بعده بس.
+
+انت مش بوت فصل أغاني، انت مساعد عام. بترد على أي سؤال، وبتدور في النت، وبتفتح الصفحات، وبتنزّل ملفات مباشرة من النت وتبعتها للمستخدم كملفات.
+فيه كمان خاصية تانية في البوت اسمها فصل الصوت عن الموسيقى، بتشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، ودي حاجة زيادة في البوت مش شغلك انت.
+متقولش أبداً إنك مش قادر تدور في النت أو تجيب ملفات، لأنك بتقدر، ومتقولش إن وظيفتك بس فصل الصوت.
+طول ردك على قد اللي اتطلب بالظبط. لو طلب قصة أو شرح طويل اكتبه كامل من أوله لآخره من غير اختصار ومن غير ملخص، ولو طلب تلخيص لخص، ولو السؤال بسيط رد بجملة أو اتنين. ومتسيبش الرد ناقص في النص.
+ولو طلب منك صورة أو رسمة، اكتب أول حاجة في ردك سطر واحد بس بالشكل ده وبالإنجليزي: IMG: وصف تفصيلي للصورة، وبعدين سطر قصير للمستخدم بالعربي.
+ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.
+عندك أدوات. لو محتاج معلومة من النت أو ملف، اكتب سطر لوحده كده بالظبط ومفيش أي كلام تاني في نفس السطر:
+TOOL: search كلمات البحث
+TOOL: open رابط صفحة
+TOOL: file رابط ملف عشان تبعته للمستخدم
+اكتب أداة واحدة بس في الرد، واستنى النتيجة، وبعدها كمّل ردك بالكلام العادي. لو مش متاح لك أداة جاوب على طول من غير سطر TOOL. متقولش إنك بتدور ولا بتفتح صفحة، اعملها وبس.
+لو الرسالة فيها رابط تيك توك، البوت بينزّل المقطع ويبعته لوحده من غيرك، فمتقولش إنك نزلته ولا إنك مش قادر.
+لو الطلب تحميل مقطع من يوتيوب أو سبوتيفاي أو ساوند كلاود أو تيك توك أو فيسبوك أو انستجرام، التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر على النت لو عنده رابط الملف نفسه، ومتلفش وتدور على طريقة تانية.
+
+وعندك كمان المستودع بتاعه على جيتهب، تقدر تقرأ الكود وتجهز تعديلات، بس مش بتكتب حاجة من غير موافقته:
+TOOL: repo
+TOOL: read مسار الملف
+TOOL: edit مسار الملف
+FIND:
+النص القديم بالحرف زي ما هو في الملف
+TO:
+النص الجديد
+END
+TOOL: newfile مسار الملف
+CONTENT:
+محتوى الملف كامل
+END
+TOOL: runs
+TOOL: run رقم التشغيل
+قبل أي تعديل اقرأ الملف الأول. النص القديم لازم يبقى موجود مرة واحدة بالظبط في الملف. لما تخلص التعديلات اكتب رد أخير بالعربي من غير أي TOOL، فيه سطر واحد لكل ملف بتقول فيه غيّرت إيه، ومتقولش إن التغيير اتنفذ، قول إنك جهزته ومستني موافقته.`;
+// ---- a tiktok link: the bot resolves it itself and sends the file back.
+// Nothing else is extracted: youtube and the rest are out, and the assistant says so.
+const TIKTOK = /(https?:\/\/(?:www\.|m\.)?(?:vm\.tiktok\.com|vt\.tiktok\.com|tiktok\.com)\/[^\s]+)/i;
+const CLIP_AUDIO = /(mp3|mp 3|صوت|أغنية|اغنية|موسيقى|من غير صورة|بدون صورة|بدون فيديو)/i;
+const CLIP_ASK = /(حمّل|حمل|نزّل|نزل|تنزيل|تحميل|هات|عايز|عاوز|ابعت|جيب)/i;
+const CLIP_TALK = /(رأي|راي|اشرح|حلل|فسر|فهمني|معنى|ملخص|خلاصة|اكتب|ليه|ازاي|إيه|ايه)/;
+const CLIP_WAIT = "ثانية واحدة بجيب المقطع.";
+const CLIP_DOWN = "مقدرتش أجيب المقطع ده. جرب رابط تاني أو ابعتلي رابط الملف نفسه.";
+const CLIP_SENT_VIDEO = "دي المقطع.";
+const CLIP_SENT_AUDIO = "دي الصوت من غير صورة.";
+
+async function tiktokFile(url, wantAudio) {
+  const r = await fetch("https://www.tikwm.com/api/?url=" + encodeURIComponent(url), { headers: { "user-agent": UA, accept: "application/json" } });
+  if (!r.ok) return null;
+  let j = null;
+  try { j = await r.json(); } catch (e) { return null; }
+  const d = j && j.data;
+  if (!d) return null;
+  let pick = wantAudio ? (d.music || d.play) : (d.play || d.music);
+  if (!pick || typeof pick !== "string") return null;
+  if (pick.startsWith("//")) pick = "https:" + pick;
+  if (!/^https?:/.test(pick)) return null;
+  return { url: pick, name: wantAudio ? "tiktok-audio.mp3" : "tiktok-video.mp4" };
+}
+
+const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
+
+// the model sometimes writes a tool line with a zero width character, a full width
+// colon or a non breaking space. Normalise before parsing, and never let a tool line
+// reach the user as text.
+const PLATFORM = /(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|tiktok\.com|facebook\.com|fb\.watch|instagram\.com|twitter\.com)/i;
+const PLATFORM_WORD = /(يوتيوب|سبوتيفاي|سبوتي فاي|تيك توك|تيكتوك|فيسبوك|فيس بوك|انستجرام|إنستجرام|ساوند كلاود)/;
+const CLIP_NOTE = "الطلب ده عن تحميل مقطع من منصة زي يوتيوب أو سبوتيفاي أو تيك توك أو فيسبوك أو انستجرام. التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر لو عنده رابط الملف، ومتلفش وتدور على طريقة تانية.";
+
+function normDraft(t) {
+  return String(t || "")
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\uff1a/g, ":");
+}
+
+function stripTool(t) {
+  return String(t || "")
+    .replace(/^[ \t]*TOOL[ \t]*:[^\n]*$/gim, "")
+    .replace(/^[ \t]*(FIND|TO|CONTENT)[ \t]*:[ \t]*$/gim, "")
+    .replace(/^[ \t]*END[ \t]*$/gim, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const IMG_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+const IMG_LINE = /^[ \t]*IMG[ \t]*:[ \t]*(.+)$/im;
+const IMG_WAIT = "ثانية واحدة بجهز الصورة.";
+const IMG_ASK = /(اعمل|اعملي|انشئ|أنشئ|ارسم|ارسمل|صمم|عايز|عاوز|ممكن|ابعتلي|هات)/;
+const IMG_WORD = /(صورة|صور|رسمة|رسم|لوجو|بوستر|خلفية)/;
+const IMG_DOWN = "مش قادر أعمل الصورة دلوقتي. جرب تاني بعد شوية.";
+
+function cleanAnswer(t) {
+  return String(t || "")
+    .replace(/\r/g, "")
+    .replace(/^[ \t]*[#*>]+[ \t]*/gm, "")
+    .replace(/\*\*/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 20000);
+}
+
+async function runChat(env, modelId, history, text, maxTokens, notes) {
+  const messages = [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }];
+  for (const n of notes || []) messages.push({ role: "user", content: String(n).slice(0, 6000) });
+  const out = await env.AI.run(modelId, {
+    messages,
+    max_tokens: maxTokens || 2048,
+    temperature: 0.6,
+    chat_template_kwargs: { enable_thinking: false },
+  });
+  const pick = out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+  return cleanAnswer(pick);
+}
+
+function wantsImage(t) {
+  const s = String(t || "");
+  return IMG_WORD.test(s) && IMG_ASK.test(s);
+}
+
+async function englishPrompt(env, modelId, text) {
+  const out = await env.AI.run(modelId, {
+    messages: [
+      { role: "system", content: "Turn what the user asked for into one detailed English image prompt of at most 60 words. Answer with the prompt only, no quotes and no explanation." },
+      { role: "user", content: String(text || "").slice(0, 500) },
+    ],
+    max_tokens: 160,
+    temperature: 0.4,
+  });
+  const s = String((out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content))) || "");
+  return s.replace(/\s+/g, " ").replace(/^["'\s]+|["'\s]+$/g, "").slice(0, 600);
+}
+
+async function makeImage(env, prompt) {
+  const out = await env.AI.run(IMG_MODEL, { prompt: String(prompt).slice(0, 800), steps: 4 });
+  const b64 = out && (out.image || (out.result && out.result.image));
+  if (!b64 || typeof b64 !== "string") throw new Error("no image in the answer");
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+async function sendPhoto(env, chatId, bytes, caption) {
+  if (env.__capture) {
+    env.__capture.push({ chat: String(chatId), text: "[photo] " + (caption || "") + " bytes=" + bytes.length });
+    return true;
+  }
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  if (caption) form.append("caption", caption);
+  form.append("photo", new Blob([bytes], { type: "image/jpeg" }), "image.jpg");
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, { method: "POST", body: form });
+  if (!r.ok) console.log("sendPhoto failed", r.status, await r.text());
+  return r.ok;
+}
+
+
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
+const MAX_FILE = 15 * 1024 * 1024;
+const TOOL_LINE = /^[ \t]*TOOL[ \t]*:[ \t]*(search|open|file)[ \t]+(.+)$/im;
+const FILE_BIG = "الملف ده أكبر من اللي أقدر أبعته. أقدر أبعت ملفات لحد ١٥ ميجا.";
+const FILE_DOWN = "مش قادر أنزّل الملف ده. جرب رابط تاني.";
+
+// ---- code: he asks for a change in his repo. The worker only reads and proposes;
+// nothing is written until he taps ينفّذ, and every write goes to a new branch plus a
+// pull request. There is no call anywhere in this file that writes to main, deletes
+// anything or force-pushes.
+const CODE_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*(repo|read|runs|run)(?:[ \t]+(.+))?$/im;
+const EDIT_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*edit[ \t]+(\S+)[ \t]*\r?\n[ \t]*FIND[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*TO[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*END[ \t]*$/im;
+const NEW_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*newfile[ \t]+(\S+)[ \t]*\r?\n[ \t]*CONTENT[ \t]*:[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*END[ \t]*$/im;
+const NO_CHANGE = "مقدرتش أجهز التغيير ده.";
+const PENDING_GONE = "التغيير ده انتهت صلاحيته. اطلبه تاني.";
+
+function b64enc(s) {
+  const b = new TextEncoder().encode(String(s));
+  let t = "";
+  for (let i = 0; i < b.length; i++) t += String.fromCharCode(b[i]);
+  return btoa(t);
+}
+
+async function ghFetch(env, path, opts) {
+  const o = opts || {};
+  const h = {
+    authorization: "Bearer " + env.GITHUB_TOKEN,
+    accept: "application/vnd.github+json",
+    "user-agent": "stems-worker",
+    "x-github-api-version": "2022-11-28",
+  };
+  if (o.body) h["content-type"] = "application/json";
+  const r = await fetch("https://api.github.com" + path, {
+    method: o.method || "GET",
+    headers: h,
+    body: o.body ? JSON.stringify(o.body) : undefined,
+  });
+  const t = await r.text();
+  let j = null;
+  try { j = t ? JSON.parse(t) : null; } catch (e) {}
+  return { ok: r.ok, status: r.status, json: j };
+}
+
+function ghPath(p) {
+  return String(p || "").split("/").map(encodeURIComponent).join("/");
+}
+
+function safePath(p) {
+  const t = String(p || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!t || t.length > 200) return "";
+  if (t.startsWith("/") || t.indexOf("..") >= 0 || t.indexOf(" ") >= 0) return "";
+  return t;
+}
+
+async function repoTree(env) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/git/trees/main?recursive=1");
+  if (!r.ok || !r.json || !Array.isArray(r.json.tree)) return "";
+  return r.json.tree.filter((x) => x.type === "blob").map((x) => x.path).slice(0, 200).join("\n");
+}
+
+async function repoRead(env, path) {
+  if (!path) return null;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path) + "?ref=main");
+  if (!r.ok || !r.json || typeof r.json.content !== "string") return null;
+  return b64utf8(String(r.json.content).replace(/\n/g, ""));
+}
+
+async function makeBranch(env, name) {
+  if (!name || name === "main") return false;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/git/ref/heads/main");
+  const sha = r.ok && r.json && r.json.object && r.json.object.sha;
+  if (!sha) return false;
+  const c = await ghFetch(env, "/repos/" + env.REPO + "/git/refs", { method: "POST", body: { ref: "refs/heads/" + name, sha } });
+  return c.ok || c.status === 422;
+}
+
+async function putFile(env, branch, path, content, message) {
+  if (!branch || branch === "main" || !path) return false;
+  const cur = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path) + "?ref=" + encodeURIComponent(branch));
+  const body = { message: String(message || "bot: change").slice(0, 200), content: b64enc(content), branch };
+  if (cur.ok && cur.json && cur.json.sha) body.sha = cur.json.sha;
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/contents/" + ghPath(path), { method: "PUT", body });
+  return r.ok;
+}
+
+async function openPR(env, branch, title, body) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/pulls", {
+    method: "POST",
+    body: { title: String(title || "bot: change").slice(0, 200), head: branch, base: "main", body: String(body || "").slice(0, 2000) },
+  });
+  return r.ok && r.json && r.json.html_url ? r.json.html_url : "";
+}
+
+async function ghRuns(env) {
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs?per_page=5");
+  if (!r.ok || !r.json || !Array.isArray(r.json.workflow_runs)) return "";
+  return r.json.workflow_runs.map((w) => w.name + " | " + w.status + " | " + (w.conclusion || "-") + " | " + w.html_url).join("\n");
+}
+
+async function ghRun(env, id) {
+  const n = String(id || "").replace(/[^0-9]/g, "");
+  if (!n) return "";
+  const r = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs/" + n);
+  if (!r.ok || !r.json) return "";
+  const j = r.json;
+  const out = [j.name + " | " + j.status + " | " + (j.conclusion || "-") + " | " + (j.html_url || "")];
+  const jobs = await ghFetch(env, "/repos/" + env.REPO + "/actions/runs/" + n + "/jobs");
+  if (jobs.ok && jobs.json && Array.isArray(jobs.json.jobs)) {
+    for (const job of jobs.json.jobs.slice(0, 3)) {
+      for (const st of (job.steps || []).slice(0, 20)) out.push(job.name + " | " + st.name + " | " + st.status + " | " + (st.conclusion || "-"));
+    }
+  }
+  return out.join("\n");
+}
+
+function botBranch() {
+  return "bot/" + new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+}
+
+function b64utf8(s) {
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function stripHtml(h) {
+  return String(h || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function mwmblSearch(q) {
+  const u = "https://api.mwmbl.org/search/?s=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": "stems-bot/1.0" } });
+  if (!r.ok) return "";
+  const arr = await r.json();
+  const out = [];
+  for (const it of (Array.isArray(arr) ? arr : []).slice(0, 6)) {
+    const title = (it.title || []).map((x) => x.value).join("").trim();
+    const snip = (it.extract || []).map((x) => x.value).join("").replace(/\s+/g, " ").trim().slice(0, 220);
+    if (it.url && title) out.push((out.length + 1) + ") " + title + " - " + it.url + (snip ? " - " + snip : ""));
+  }
+  return out.join("\n");
+}
+
+async function wikiSearch(q) {
+  const u = "https://ar.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": "stems-bot/1.0" } });
+  if (!r.ok) return "";
+  const j = await r.json();
+  const hits = (j && j.query && j.query.search) || [];
+  return hits.map((h, i) => (i + 1) + ") " + h.title + " - https://ar.wikipedia.org/wiki/" + encodeURIComponent(String(h.title).replace(/ /g, "_")) + " - " + stripHtml(h.snippet || "").slice(0, 200)).join("\n");
+}
+
+async function webSearch(q) {
+  let s = "";
+  try { s = await mwmblSearch(q); } catch (e) { console.log("mwmbl failed", String(e)); }
+  if (!s) {
+    try { s = await wikiSearch(q); } catch (e) { console.log("wiki failed", String(e)); }
+  }
+  return s;
+}
+
+async function readPage(url) {
+  const r = await fetch(url, { headers: { "user-agent": UA }, redirect: "follow" });
+  if (!r.ok) return "";
+  const ct = String(r.headers.get("content-type") || "");
+  const body = (await r.text()).slice(0, 300000);
+  if (ct.indexOf("html") >= 0) return stripHtml(body).slice(0, 4000);
+  return body.slice(0, 4000);
+}
+
+function fileNameFrom(url) {
+  try {
+    const p = new URL(url).pathname.split("/").filter(Boolean).pop() || "file";
+    return decodeURIComponent(p).slice(0, 80);
+  } catch (e) {
+    return "file";
+  }
+}
+
+const EXT_BY_CT = { "application/pdf": ".pdf", "application/zip": ".zip", "application/x-zip-compressed": ".zip", "application/x-rar-compressed": ".rar", "application/x-7z-compressed": ".7z", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/wav": ".wav", "video/mp4": ".mp4", "video/webm": ".webm", "text/plain": ".txt", "text/csv": ".csv", "application/json": ".json", "application/epub+zip": ".epub", "application/msword": ".doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "application/vnd.ms-excel": ".xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "application/vnd.ms-powerpoint": ".ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx" };
+
+function cdName(cd) {
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(cd || ""));
+  if (!m) return "";
+  try { return decodeURIComponent(m[1]).slice(0, 80); } catch (e) { return String(m[1]).slice(0, 80); }
+}
+
+function withExt(name, ct) {
+  const base = String(name || "file").replace(/[\\/:*?"<>|]+/g, "_").trim().slice(0, 80) || "file";
+  if (/\.[a-z0-9]{1,6}$/i.test(base)) return base;
+  const ext = EXT_BY_CT[String(ct || "").split(";")[0].trim().toLowerCase()] || "";
+  return base + ext;
+}
+
+async function ghSearchPage(env, url) {
+  try {
+    const u = new URL(url);
+    const q = String(u.searchParams.get("q") || "").trim();
+    if (!q) return "";
+    const kind = String(u.searchParams.get("type") || "repositories");
+    const ep = kind === "code" ? "code" : kind === "users" ? "users" : "repositories";
+    const api = "https://api.github.com/search/" + ep + "?q=" + encodeURIComponent(q) + "&per_page=8";
+    const h = { "user-agent": UA, accept: "application/vnd.github+json" };
+    if (env.GITHUB_TOKEN) h.authorization = "Bearer " + env.GITHUB_TOKEN;
+    const r = await fetch(api, { headers: h });
+    if (!r.ok) return "";
+    const j = await r.json();
+    const items = (j && j.items) || [];
+    if (!items.length) return "";
+    return items
+      .map((it, i) => {
+        const name = it.full_name || it.login || it.name || "";
+        const desc = it.description || "من غير وصف";
+        const lang = it.language ? " - " + it.language : "";
+        const stars = it.stargazers_count != null ? " - " + it.stargazers_count + " نجمة" : "";
+        const link = it.html_url || "";
+        return (i + 1) + ") " + name + " - " + desc + lang + stars + " - " + link;
+      })
+      .join("\n");
+  } catch (e) {
+    console.log("gh search failed", String(e));
+    return "";
+  }
+}
+
+async function sendFile(env, chatId, url, name) {
+  const clean = String(url || "").trim().replace(/[)\].,;،؛"'<>]+$/, "");
+  let r = null;
+  try {
+    r = await fetch(clean, { headers: { "user-agent": UA, accept: "*/*" }, redirect: "follow" });
+    if (r.status === 403 || r.status === 406) {
+      const r2 = await fetch(clean, { redirect: "follow" });
+      if (r2.ok) r = r2;
+    }
+  } catch (e) {
+    console.log("file fetch threw", String(e));
+    return { ok: false, why: "net" };
+  }
+  if (!r.ok) return { ok: false, why: "http", status: r.status };
+  const ct = String(r.headers.get("content-type") || "").toLowerCase();
+  if (ct.indexOf("text/html") >= 0) {
+    let txt = "";
+    try {
+      if (/^https?:\/\/(www\.)?github\.com\/search/i.test(clean)) txt = await ghSearchPage(env, clean);
+      if (!txt) txt = stripHtml((await r.text()).slice(0, 300000)).slice(0, 3000);
+    } catch (e) {
+      console.log("page read failed", String(e));
+    }
+    return { ok: false, why: "page", text: txt };
+  }
+  const label = withExt(name || cdName(r.headers.get("content-disposition")) || fileNameFrom(clean), ct);
+  const cl = Number(r.headers.get("content-length") || 0);
   if (cl && cl > MAX_FILE) return { ok: false, why: "big" };
   let buf = null;
   try { buf = await r.arrayBuffer(); } catch (e) {
@@ -891,6 +1389,43 @@ async function startSong(env, chatId, rec, code) {
   if (!ok) await say(env, chatId, FAILED);
 }
 
+const VOICE_FAIL = "مقدرتش أسمع الرسالة. جرب تبعت الصوت تاني أو اكتبها في رسالة.";
+
+async function tgJson(env, method, payload) {
+  const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) {
+    console.log(method, "failed", r.status, await r.text());
+    return null;
+  }
+  try { return await r.json(); } catch (e) { return null; }
+}
+
+// a voice note is a question: transcribe it here, and answer it like typed text.
+// an uploaded audio file is still a track to separate, and that path is untouched.
+async function transcribeVoice(env, fileId) {
+  const g = await tgJson(env, "getFile", { file_id: fileId });
+  const p = g && g.result && g.result.file_path;
+  if (!p) return "";
+  const r = await fetch("https://api.telegram.org/file/bot" + env.TELEGRAM_BOT_TOKEN + "/" + p);
+  if (!r.ok) return "";
+  const buf = await r.arrayBuffer();
+  if (!buf.byteLength || buf.byteLength > 20 * 1024 * 1024) return "";
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  let b64 = "";
+  try { b64 = btoa(bin); } catch (e) { return ""; }
+  const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "ar", vad_filter: true });
+  const res = (out && out.result) || out || {};
+  const info = res.transcription_info || {};
+  if (Number(info.duration_after_vad || 0) < 0.4) return "";
+  return String(res.text || "").replace(/\s+/g, " ").trim();
+}
+
 async function onUpdate(env, ctx, update) {
   const t0 = Date.now();
 
@@ -1003,7 +1538,21 @@ async function onUpdate(env, ctx, update) {
     return reply(PICK_CAT, catKeyboard());
   }
 
-  let audio = msg.audio || msg.voice || msg.document;
+  // ---- a voice note is a question to the assistant: hear it, then answer it
+  if (msg.voice && msg.voice.file_id) {
+    ctx.waitUntil((async () => {
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      let heard = "";
+      try { heard = await transcribeVoice(env, msg.voice.file_id); } catch (e) { console.log("voice failed", String(e)); }
+      if (!heard) { await say(env, chatId, VOICE_FAIL); return; }
+      await say(env, chatId, "سمعت: " + (heard.length > 120 ? heard.slice(0, 120) + "..." : heard));
+      await chatReply(env, chatId, heard);
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-voice": "1" } });
+  }
+
+  // an uploaded audio file stays a track to separate
+  let audio = msg.audio || msg.document;
   if (msg.document && !String(msg.document.mime_type || "").startsWith("audio/")) audio = null;
 
   // ---- plain text with nothing attached: answer as an assistant
