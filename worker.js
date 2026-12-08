@@ -1296,6 +1296,13 @@ async function transcribeVoice(env, fileId) {
   return String(res.text || "").replace(/\s+/g, " ").trim();
 }
 
+// a transcript that came back empty or with almost no letters is not usable
+function cleanHeard(t) {
+  const s = String(t || "").replace(/\s+/g, " ").trim();
+  const letters = (s.match(/\p{L}|\p{N}/gu) || []).length;
+  return letters >= 2;
+}
+
 async function onUpdate(env, ctx, update) {
   const t0 = Date.now();
 
@@ -1445,14 +1452,16 @@ async function onUpdate(env, ctx, update) {
     return reply("تمام، لغيت الملف اللي كان مفتوح.");
   }
 
-  // ---- a voice note is a question to the assistant: hear it, then answer it
+  // ---- a voice note is the instruction itself: hear it, then treat it as typed text
   if (msg.voice && msg.voice.file_id) {
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       let heard = "";
       try { heard = await transcribeVoice(env, msg.voice.file_id); } catch (e) { console.log("voice failed", String(e)); }
-      if (!heard) { await say(env, chatId, VOICE_FAIL); return; }
-      await say(env, chatId, "سمعت: " + (heard.length > 120 ? heard.slice(0, 120) + "..." : heard));
+      if (!cleanHeard(heard)) { await say(env, chatId, VOICE_FAIL); return; }
+      let curId = null;
+      try { curId = await env.STATE.get("pfcur:" + chatId); } catch (e) {}
+      if (curId) { await startFileEdit(env, chatId, curId, heard); return; }
       await chatReply(env, chatId, heard);
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-voice": "1" } });
