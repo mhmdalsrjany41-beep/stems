@@ -8,7 +8,9 @@ where the bot token already lives in the repo secrets.
 """
 
 import os
+import pathlib
 import sys
+import time
 
 import bot
 
@@ -69,6 +71,19 @@ def main():
 
     chat_id = str(update["message"]["chat"]["id"])
     text = (update["message"].get("text") or "").strip().lower()
+
+    # test runs: a song fetched from a URL, so a dry run needs no Telegram file
+    if os.environ.get("JOB_SAMPLE", "").strip():
+        src = pathlib.Path("/tmp/stems/test.wav")
+        if not src.exists():
+            print("test song missing:", src)
+            return 1
+        model = bot.pick_model(text)
+        started = time.time()
+        print("test run: %s with %s" % (src, model), flush=True)
+        bot.separate_and_send(chat_id, src, model, started)
+        print("test run finished in %.0f s" % (time.time() - started), flush=True)
+        return 0
 
     # commands are answered here, before any audio logic
     if "audio" not in update["message"] and not update["message"].get("link"):
