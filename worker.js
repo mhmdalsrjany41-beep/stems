@@ -1379,6 +1379,22 @@ const GEM_PICK = "اختار صوت جيميني.";
 const TTS_CH = "تغيير";
 const TTS_CH_LANG = "تغيير اللغة";
 const TTS_CH_SVC = "تغيير الخدمة";
+const TTS_CH_TONE = "تغيير النبرة";
+const TTS_TONE_PICK = "اختار النبرة.";
+const TTS_TONE_TYPE = "اكتب النبرة اللي عايزها في رسالة لوحدها، زي: بصوت هادي وحزين شوية.";
+const TTS_TONE_SAVED = "تم حفظ النبرة: ";
+// the tone step exists only for a service that really takes a style instruction
+const TTS_TONE_SVCS = { m: true };
+const TTS_TONES = [
+  { code: "n", label: "طبيعي" },
+  { code: "h", label: "هادي" },
+  { code: "e", label: "حماسي" },
+  { code: "s", label: "حزين" },
+  { code: "g", label: "غاضب" },
+  { code: "w", label: "ودود" },
+  { code: "f", label: "رسمي" },
+  { code: "wh", label: "همس" },
+];
 // the 30 prebuilt Gemini voices, the real voice name first so it stays visible
 const GEM_VOICES = [
   { name: "Zephyr", desc: "مشرق" },
@@ -1426,11 +1442,41 @@ function ttsLangKeyboard() {
   return { inline_keyboard: TTS_LANGS.map((l) => [{ text: l.label, callback_data: "t:lg:" + l.code }]) };
 }
 
-function ttsSvcKeyboardCh(lang) {
-  return { inline_keyboard: [
+function ttsSvcKeyboardCh(lang, svc) {
+  const rows = [
     [{ text: TTS_CH_LANG, callback_data: "t:ch:lg" }],
     [{ text: "جوجل", callback_data: "t:sv:g" }, { text: "جيميني", callback_data: "t:sv:m" }],
-  ] };
+  ];
+  if (svcTakesTone(svc)) rows.push([{ text: TTS_CH_TONE, callback_data: "t:ch:tn" }]);
+  return { inline_keyboard: rows };
+}
+
+function svcTakesTone(svc) {
+  return !!TTS_TONE_SVCS[String(svc || "g")];
+}
+
+function toneLabel(tone) {
+  const t = String(tone || "");
+  if (!t) return "طبيعي";
+  if (t.indexOf("x:") === 0) return t.slice(2);
+  const f = TTS_TONES.find((x) => x.code === t);
+  return f ? f.label : "طبيعي";
+}
+
+function toneInstruction(tone) {
+  const t = String(tone || "");
+  if (!t || t === "n") return "";
+  if (t.indexOf("x:") === 0) return "اقرا النص ده بنبرة " + t.slice(2) + ":";
+  return "اقرا النص ده بنبرة " + toneLabel(t) + ":";
+}
+
+function toneKeyboard() {
+  const rows = [];
+  for (let i = 0; i < TTS_TONES.length; i += 2) {
+    rows.push(TTS_TONES.slice(i, i + 2).map((t) => ({ text: t.label, callback_data: "t:tn:" + t.code })));
+  }
+  rows.push([{ text: "اكتب النبرة", callback_data: "t:tn:type" }]);
+  return { inline_keyboard: rows };
 }
 
 function ttsVoiceKeyboard(lang) {
@@ -1478,11 +1524,13 @@ async function gemVoicesPage(env, chatId, page) {
 }
 
 // one clip per call: the free tier allows 10 calls a day, so the text is capped
-async function geminiTts(env, text, voice) {
+async function geminiTts(env, text, voice, tone) {
   const key = await gemKey(env);
   if (!key) return { err: "nokey" };
+  const style = toneInstruction(tone);
+  const spoken = style ? style + "\n" + String(text) : String(text);
   const body = {
-    contents: [{ parts: [{ text: String(text).slice(0, 2000) }] }],
+    contents: [{ parts: [{ text: spoken.slice(0, 2000) }] }],
     generationConfig: {
       responseModalities: ["AUDIO"],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
@@ -1527,7 +1575,9 @@ async function ttsSaved(env) {
   try { voice = await env.STATE.get("ttsvoice"); } catch (e) {}
   try { svc = await env.STATE.get("ttssvc"); } catch (e) {}
   try { gvoice = await env.STATE.get("gvoice"); } catch (e) {}
-  return { lang: lang || null, voice: voice || null, svc: svc || "g", gvoice: gvoice || null };
+  let tone = null;
+  try { tone = await env.STATE.get("tone"); } catch (e) {}
+  return { lang: lang || null, voice: voice || null, svc: svc || "g", gvoice: gvoice || null, tone: tone || null };
 }
 
 async function ttsArm(env, chatId) {
@@ -1652,7 +1702,7 @@ async function ttsConvertOnce(env, chatId, text) {
       clipped = clipped.slice(0, 2000);
       await say(env, chatId, GEM_LONG);
     }
-    const out = await geminiTts(env, clipped, gv);
+    const out = await geminiTts(env, clipped, gv, s.tone);
     if (out.ok) {
       const wav = String(out.mime || "").indexOf("wav") >= 0;
       const sent = await sendAudioFile(env, chatId, out.bytes, "جيميني " + gv, out.mime, wav ? "voice.wav" : "voice.mp3");
@@ -1785,6 +1835,7 @@ async function onUpdate(env, ctx, update) {
     const tvc = /^t:vc:([a-z]{2})$/.exec(data);
     const tgv = /^t:gv:(\d+)$/.exec(data);
     const tgi = /^t:gi:(\d+)$/.exec(data);
+    const ttn = /^t:tn:([a-z]{1,4})$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -1846,6 +1897,38 @@ async function onUpdate(env, ctx, update) {
         }
         return;
       }
+      if (ttn) {
+        if (ttn[1] === "type") {
+          try { await env.STATE.put("tonemask:" + chatId, "1", { expirationTtl: 600 }); } catch (e) {}
+          await say(env, chatId, TTS_TONE_TYPE);
+          return;
+        }
+        const found = TTS_TONES.find((x) => x.code === ttn[1]);
+        if (!found) { await say(env, chatId, TTS_TONE_PICK, toneKeyboard()); return; }
+        try { await env.STATE.put("tone", found.code); } catch (e) {}
+        let pend = null;
+        try { pend = await env.STATE.get("ttstext:" + chatId); } catch (e) {}
+        if (!pend) { await say(env, chatId, TTS_TONE_SAVED + found.label + "."); return; }
+        try { await env.STATE.delete("ttstext:" + chatId); } catch (e) {}
+        await ttsConvert(env, chatId, pend);
+        return;
+      }
+      if (data === "t:ch:tn") {
+        try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        let svc = null;
+        try { svc = await env.STATE.get("ttssvc"); } catch (e) {}
+        if (!svcTakesTone(svc)) {
+          let lang = null;
+          try { lang = await env.STATE.get("ttslang"); } catch (e) {}
+          if (lang) await say(env, chatId, "اللغة: " + ttsLangLabel(lang) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(lang, svc));
+          else await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
+          return;
+        }
+        let tone = null;
+        try { tone = await env.STATE.get("tone"); } catch (e) {}
+        await say(env, chatId, TTS_TONE_PICK + " المحفوظ: " + toneLabel(tone) + ".", toneKeyboard());
+        return;
+      }
       if (data === "t:ch:lg") {
         try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
         await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard());
@@ -1854,8 +1937,10 @@ async function onUpdate(env, ctx, update) {
       if (data === "t:ch" || data === "t:ch:sv") {
         try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
         let lang = null;
+        let svc = null;
         try { lang = await env.STATE.get("ttslang"); } catch (e) {}
-        if (lang) await say(env, chatId, "اللغة: " + ttsLangLabel(lang) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(lang));
+        try { svc = await env.STATE.get("ttssvc"); } catch (e) {}
+        if (lang) await say(env, chatId, "اللغة: " + ttsLangLabel(lang) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(lang, svc));
         else await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
         return;
       }
@@ -1898,7 +1983,9 @@ async function onUpdate(env, ctx, update) {
           await say(env, chatId, "اللغة: " + ttsLangLabel(tlg[1]) + ".\nالخدمة: جوجل.\n" + TTS_PICK_VOICE, ttsVoiceKeyboard(tlg[1]));
           return;
         }
-        await say(env, chatId, "اللغة: " + ttsLangLabel(tlg[1]) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(tlg[1]));
+        let svcNow = null;
+        try { svcNow = await env.STATE.get("ttssvc"); } catch (e) {}
+        await say(env, chatId, "اللغة: " + ttsLangLabel(tlg[1]) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(tlg[1], svcNow));
         return;
       }
       if (tvc) {
@@ -2001,6 +2088,8 @@ async function onUpdate(env, ctx, update) {
     try { await env.STATE.delete("pfcur:" + chatId); } catch (e) {}
     try { await env.STATE.delete("ttsmode:" + chatId); } catch (e) {}
     try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+    try { await env.STATE.delete("tonemask:" + chatId); } catch (e) {}
+    try { await env.STATE.delete("ttstext:" + chatId); } catch (e) {}
     return reply("تمام، اتلغى.");
   }
 
@@ -2022,6 +2111,23 @@ async function onUpdate(env, ctx, update) {
       await gemVoicesPage(env, chatId, 0);
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-gem": "1" } });
+  }
+
+  // ---- he is typing the tone he wants, in his own words
+  let tonemask = null;
+  try { tonemask = await env.STATE.get("tonemask:" + chatId); } catch (e) {}
+  if (tonemask && text && !text.startsWith("/")) {
+    const rawTone = String(msg.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    ctx.waitUntil((async () => {
+      try { await env.STATE.delete("tonemask:" + chatId); } catch (e) {}
+      try { await env.STATE.put("tone", "x:" + rawTone); } catch (e) {}
+      let pend = null;
+      try { pend = await env.STATE.get("ttstext:" + chatId); } catch (e) {}
+      if (!pend) { await say(env, chatId, TTS_TONE_SAVED + rawTone + "."); return; }
+      try { await env.STATE.delete("ttstext:" + chatId); } catch (e) {}
+      await ttsConvert(env, chatId, pend);
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-tone": "1" } });
   }
 
   // ---- a voice note is the instruction itself: hear it, then treat it as typed text
@@ -2092,6 +2198,13 @@ async function onUpdate(env, ctx, update) {
       try { await env.STATE.delete("ttsmode:" + chatId); } catch (e) {}
       ctx.waitUntil((async () => {
         await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+        const s = await ttsSaved(env);
+        if (svcTakesTone(s.svc) && (await gemKey(env))) {
+          try { await env.STATE.put("ttstext:" + chatId, raw.slice(0, 4000), { expirationTtl: 900 }); } catch (e) {}
+          await say(env, chatId, TTS_TONE_PICK + " المحفوظ: " + toneLabel(s.tone) + ".", toneKeyboard());
+          return;
+        }
+        if (s.svc === "m") { await say(env, chatId, GEM_NOKEY); return; }
         await ttsConvert(env, chatId, raw);
       })());
       return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-tts": "1" } });
