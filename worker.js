@@ -8,7 +8,7 @@
 //   a song, no saved choice -> separation picker (inline buttons, one per line); the tap starts the run
 //   a song, saved choice    -> starts at once with the saved model
 //
-// Secrets: TELEGRAM_BOT_TOKEN, HOOK_SECRET, GITHUB_TOKEN
+// Secrets: TELEGRAM_BOT_TOKEN, HOOK_SECRET, GITHUB_TOKEN, STEMS_APPS_TOKEN
 // Bindings: STATE (KV), AI (Workers AI)
 // Vars:    REPO, WORKFLOW, OWNER_CHAT_ID
 // KV:      STATE - pending songs (24 h), the saved separation model (pref), the saved assistant model (cpref)
@@ -31,7 +31,8 @@ const HELP = `إزاي تستعملني.
 بعدها تختار الموديل من القائمة وكل واحد مكتوب جنبه وقته.
 عايز تغيّر الموديل اكتب /change_model وأنا أسألك الأول تختار الفئة، عزل الموسيقى ولا المساعد الذكي، وبعدها تختار الموديل من الفئة دي.
 مش لازم تسيب التطبيق مفتوح والملفات هتوصلك عادي.
-ولو عايز تسألني في أي حاجة اكتبلي عادي وأنا أرد عليك، ولو قلتلي اعمل لي صورة أنا أعملهالك وأبعتهالك.`;
+ولو عايز تسألني في أي حاجة اكتبلي عادي وأنا أرد عليك، ولو قلتلي اعمل لي صورة أنا أعملهالك وأبعتهالك.
+ولو عايز تطبيق أندرويد اكتبلي مثلاً اعمل تطبيق وخبرني بيعمل إيه، وأنا أبني وأبعتلك ملف التطبيق تجربه على الموبايل.`;
 
 const NOT_AUDIO = "ابعتلي الأغنية كملف صوت MP3 أو M4A وأنا أفصلك الصوت عن الموسيقى.";
 const TOO_BIG = "الملف أكبر من ٢٠ ميجا وتلجرام مش بيسمحلي أسحبه. ابعته MP3 أو M4A.";
@@ -256,10 +257,12 @@ function b64enc(s) {
   return btoa(t);
 }
 
-async function ghFetch(env, path, opts) {
+async function ghFetch(env, path, opts, ctx) {
   const o = opts || {};
+  const repo = (ctx && ctx.repo) || env.REPO;
+  const tok = (ctx && ctx.token) || env.GITHUB_TOKEN;
   const h = {
-    authorization: "Bearer " + env.GITHUB_TOKEN,
+    authorization: "Bearer " + tok,
     accept: "application/vnd.github+json",
     "user-agent": "stems-worker",
     "x-github-api-version": "2022-11-28",
@@ -517,6 +520,245 @@ async function sendFile(env, chatId, url, name) {
     return { ok: false, why: "tg", status: res.status };
   }
   return { ok: true, label: label };
+}
+
+// ---- the app builder lives in its own repo, with its own narrow token
+const APPS_REPO = "mhmdalsrjany41-beep/stems-apps";
+const APPS_WORKFLOW = "apk.yml";
+const WORKER_ORIGIN = "https://stems.cbbbbbbbbb111.workers.dev";
+
+const APP_START = "ثانية واحدة، هجهز وصف التطبيق وأوريك قبل ما أبني.";
+const APP_BAD = "مقدرتش أفهم التطبيق من كلامك. اكتبلي اسم التطبيق وإيه اللي يعمله في سطرين وأنا أجهزه.";
+const APP_GO = "بدأت أبني التطبيق. البناء بياخد من خمس لد عشر دقايق وهبعتلك الملف أول ما يخلص.";
+const APP_UP_FAIL = "التطبيق مافشلش يتبني. ";
+const APP_ASK = /(?:اعمل|إعمل|اعملي|عايز|عاوز|ابني|ابنلي|اصنع|سوي)\s+(?:لي\s+)?(?:تطبيق|ابليكيشن|أبليكيشن|ابلكيشن|أبلكيشن|app)/i;
+
+const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لوصف تطبيق أندرويد بسيط.
+ترد بسطر JSON واحد بس، من غير أي كلام تاني ومن غير علامات كود.
+الشكل بالظبط:
+{"name":"اسم التطبيق","title":"العنوان اللي يظهر جوه التطبيق","body":"نص الشرح","items":["سطر","سطر"]}
+كل الحقول نص عربي واضح ومختصر. items قايمة اختيارية من صفر لخمس سطور بس. مفيش روابط ولا أكواد ولا رموز.`;
+
+function appsCtx(env) {
+  return { repo: APPS_REPO, token: String(env.STEMS_APPS_TOKEN || "") };
+}
+
+async function appsBranch(env, name) {
+  const ctx = appsCtx(env);
+  const r = await ghFetch(env, "/repos/" + ctx.repo + "/git/ref/heads/main", null, ctx);
+  const sha = r.ok && r.json && r.json.object && r.json.object.sha;
+  if (!sha) return false;
+  const c = await ghFetch(env, "/repos/" + ctx.repo + "/git/refs", { method: "POST", body: { ref: "refs/heads/" + name, sha } }, ctx);
+  return c.ok || c.status === 422;
+}
+
+async function appsPut(env, branch, path, content, message) {
+  const ctx = appsCtx(env);
+  const cur = await ghFetch(env, "/repos/" + ctx.repo + "/contents/" + ghPath(path) + "?ref=" + encodeURIComponent(branch), null, ctx);
+  const body = { message: String(message || "app").slice(0, 200), content: b64enc(content), branch };
+  if (cur.ok && cur.json && cur.json.sha) body.sha = cur.json.sha;
+  const r = await ghFetch(env, "/repos/" + ctx.repo + "/contents/" + ghPath(path), { method: "PUT", body }, ctx);
+  return r.ok;
+}
+
+async function appsPR(env, branch, title, body) {
+  const ctx = appsCtx(env);
+  const r = await ghFetch(env, "/repos/" + ctx.repo + "/pulls", { method: "POST", body: { title: String(title || "app").slice(0, 200), head: branch, base: "main", body: String(body || "").slice(0, 2000) } }, ctx);
+  return r.ok && r.json && r.json.html_url ? r.json.html_url : "";
+}
+
+async function appsDispatch(env, ref, inputs) {
+  const ctx = appsCtx(env);
+  const r = await ghFetch(env, "/repos/" + ctx.repo + "/actions/workflows/" + APPS_WORKFLOW + "/dispatches", { method: "POST", body: { ref, inputs } }, ctx);
+  if (!r.ok) console.log("apps dispatch failed", r.status);
+  return r.ok;
+}
+
+function jsEsc(v) {
+  return String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/\r/g, "");
+}
+
+function xmlEsc(v) {
+  return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// the whole app is four plain files, written by the bot into its own repo
+function appFiles(slug, spec) {
+  const s = String(slug).replace(/[^a-z0-9]/g, "") || "app";
+  const pkg = "stems." + s;
+  const name = String((spec && spec.name) || "تطبيق").trim().slice(0, 60) || "تطبيق";
+  const title = String((spec && spec.title) || name).trim().slice(0, 120) || name;
+  const body = String((spec && spec.body) || "").trim().slice(0, 1200);
+  const items = Array.isArray(spec && spec.items) ? spec.items.map((x) => String(x).trim().slice(0, 200)).filter(Boolean).slice(0, 6) : [];
+  const root = "apps/" + slug + "/";
+  const itemsJava = items.length ? items.map((x) => '            "' + jsEsc(x) + '"').join(",\n") : "";
+  const java = `package ${pkg};
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+public class MainActivity extends Activity {
+
+    private static final String TITLE = "${jsEsc(title)}";
+    private static final String BODY = "${jsEsc(body)}";
+    private static final String[] ITEMS = new String[] {
+${itemsJava}
+    };
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (20 * d);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad, pad, pad);
+        box.setBackgroundColor(Color.WHITE);
+        box.setLayoutDirection(LinearLayout.LAYOUT_DIRECTION_LOCALE);
+
+        TextView head = new TextView(this);
+        head.setText(TITLE);
+        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        head.setTextColor(Color.rgb(16, 24, 40));
+        head.setGravity(Gravity.START);
+        box.addView(head);
+
+        if (BODY.length() > 0) {
+            TextView text = new TextView(this);
+            text.setText(BODY);
+            text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            text.setTextColor(Color.rgb(51, 61, 81));
+            text.setPadding(0, (int) (14 * d), 0, 0);
+            box.addView(text);
+        }
+
+        for (String line : ITEMS) {
+            TextView row = new TextView(this);
+            row.setText(line);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            row.setTextColor(Color.rgb(51, 61, 81));
+            row.setPadding(0, (int) (10 * d), 0, 0);
+            box.addView(row);
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        setContentView(scroll);
+    }
+}
+`;
+  return [
+    { path: root + "settings.gradle", content: "pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\ndependencyResolutionManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\nrootProject.name = \"app\"\n" },
+    { path: root + "build.gradle", content: "plugins {\n    id 'com.android.application' version '8.5.2'\n}\n\nandroid {\n    namespace '" + pkg + "'\n    compileSdk 34\n\n    defaultConfig {\n        applicationId '" + pkg + "'\n        minSdk 24\n        targetSdk 34\n        versionCode 1\n        versionName '1.0'\n    }\n\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n}\n" },
+    { path: root + "src/main/AndroidManifest.xml", content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n\n    <application\n        android:label="' + xmlEsc(name) + '"\n        android:theme="@android:style/Theme.Material.Light.NoActionBar">\n\n        <activity\n            android:name=".MainActivity"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n' },
+    { path: root + "src/main/java/" + pkg.replace(/\./g, "/") + "/MainActivity.java", content: java },
+    { path: root + "spec.json", content: JSON.stringify(spec, null, 2) + "\n" },
+  ];
+}
+
+async function appSpec(env, text) {
+  const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
+  let out = "";
+  try {
+    const r = await env.AI.run(model.id, {
+      messages: [{ role: "system", content: APP_SYSTEM }, { role: "user", content: String(text).slice(0, 1200) }],
+      max_tokens: 700,
+      temperature: 0.3,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
+  } catch (e) {
+    console.log("app spec failed", String(e));
+    return null;
+  }
+  const m = /\{[\s\S]*\}/.exec(out);
+  if (!m) return null;
+  let j = null;
+  try { j = JSON.parse(m[0]); } catch (e) { return null; }
+  const name = String(j.name || "").trim().slice(0, 60);
+  if (!name) return null;
+  const items = Array.isArray(j.items) ? j.items.map((x) => String(x).trim().slice(0, 200)).filter(Boolean).slice(0, 6) : [];
+  return { name, title: String(j.title || name).trim().slice(0, 120), body: String(j.body || "").trim().slice(0, 1200), items };
+}
+
+async function appFailLine(env, reason) {
+  if (!reason) return "اللوج مش واضح. جرب تاني أو غير الطلب شوية.";
+  const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
+  try {
+    const r = await env.AI.run(model.id, {
+      messages: [
+        { role: "system", content: "انت تترجم سبب فشل بناء تطبيق أندرويد لسطر عربي واحد بسيط لصاحب التطبيق. سطر واحد بس، من غير أكواد ولا مسارات ولا رموز ولا إيموجي. لو السبب مش واضح قول إن البناء فشل ومش عارف السبب بالظبط." },
+        { role: "user", content: String(reason).slice(0, 400) },
+      ],
+      max_tokens: 120,
+      temperature: 0.2,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    const t = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "").replace(/\s+/g, " ").trim();
+    if (t) return t.slice(0, 300);
+  } catch (e) {
+    console.log("app fail line failed", String(e));
+  }
+  return reason;
+}
+
+async function startApp(env, chatId, text) {
+  await say(env, chatId, APP_START);
+  const spec = await appSpec(env, text);
+  if (!spec) { await say(env, chatId, APP_BAD); return; }
+  const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  try {
+    await env.STATE.put("ap:" + id, JSON.stringify({ spec, at: Date.now() }), { expirationTtl: 3600 });
+  } catch (e) {
+    console.log("app pending failed", String(e));
+    await say(env, chatId, APP_BAD);
+    return;
+  }
+  const lines = ["التطبيق: " + spec.name, "العنوان اللي جواه: " + spec.title];
+  if (spec.body) lines.push("الشرح: " + spec.body);
+  if (spec.items.length) lines.push("سطور زيادة: " + spec.items.join(" | "));
+  lines.push("لو موافق اضغط ينفّذ. مش هبني أي حاجة غير لما توافق.");
+  await say(env, chatId, lines.join("\n").slice(0, 3900), {
+    inline_keyboard: [[{ text: "ينفّذ", callback_data: "ap:yes:" + id }, { text: "ألغِ", callback_data: "ap:no:" + id }]],
+  });
+}
+
+async function buildApp(env, chatId, rec) {
+  const spec = (rec && rec.spec) || {};
+  const slug = "app-" + Date.now().toString(36);
+  const branch = "bot/" + slug;
+  const made = await appsBranch(env, branch);
+  if (!made) { await say(env, chatId, "مقدرتش أجهز الفرع في مستودع التطبيقات. جرب تاني بعد شوية."); return; }
+  const files = appFiles(slug, spec);
+  let wrote = 0;
+  for (const f of files) {
+    let done = false;
+    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60)); } catch (e) { console.log("app put failed", f.path, String(e)); }
+    if (done) wrote++;
+  }
+  if (!wrote) { await say(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية."); return; }
+  let url = "";
+  try {
+    url = await appsPR(env, branch, "تطبيق: " + String(spec.name || slug).slice(0, 80), "تطبيق اتبنى من البوت.\n\nالاسم: " + String(spec.name || "") + "\nالعنوان: " + String(spec.title || ""));
+  } catch (e) { console.log("app pr failed", String(e)); }
+  const token = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, "");
+  try {
+    await env.STATE.put("u:" + token, JSON.stringify({ chat: String(chatId), slug, name: String(spec.name || "") }), { expirationTtl: 7200 });
+  } catch (e) {
+    console.log("app token failed", String(e));
+    await say(env, chatId, "مقدرتش أجهز الطلب. جرب تاني بعد شوية.");
+    return;
+  }
+  const fired = await appsDispatch(env, branch, { slug, token, hook: WORKER_ORIGIN });
+  if (!fired) { await say(env, chatId, "التطبيق اتكتب في الفرع بس البناء مابدأش. جرب تاني بعد شوية."); return; }
+  await say(env, chatId, APP_GO + (url ? "\n\nالتغيير في الفرع " + branch + " وطلب الدمج مفتوح:\n" + url : ""));
 }
 
 function sleep(ms) {
@@ -945,6 +1187,7 @@ async function onUpdate(env, ctx, update) {
     const c = /^c:([sa])$/.exec(data);
     const a = /^a:([a-z0-9]{1,6})$/.exec(data);
     const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
+    const ap = /^ap:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -1004,6 +1247,20 @@ async function onUpdate(env, ctx, update) {
         } else {
           await say(env, chatId, "الملفات اتكتبت في الفرع " + branch + " بس طلب الدمج مفتحش. قولي وأنا أحاول تاني.");
         }
+        return;
+      }
+      if (ap) {
+        const id = ap[2];
+        if (ap[1] === "no") {
+          try { await env.STATE.delete("ap:" + id); } catch (e) {}
+          await say(env, chatId, "تمام، مش هبني حاجة.");
+          return;
+        }
+        let rec = null;
+        try { rec = await env.STATE.get("ap:" + id, "json"); } catch (e) {}
+        if (!rec || !rec.spec) { await say(env, chatId, PENDING_GONE); return; }
+        try { await env.STATE.delete("ap:" + id); } catch (e) {}
+        await buildApp(env, chatId, rec);
         return;
       }
       if (!m) return;
@@ -1074,6 +1331,13 @@ async function onUpdate(env, ctx, update) {
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-clip": "1" } });
   }
+  if (!audio && raw && APP_ASK.test(raw)) {
+    ctx.waitUntil((async () => {
+      try { await startApp(env, chatId, raw); } catch (e) { console.log("app start failed", String(e)); await say(env, chatId, APP_BAD); }
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-app": "1" } });
+  }
+
   if (!audio && raw) {
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
@@ -1108,6 +1372,41 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method !== "POST") return new Response("stems front desk ok", { status: 200 });
+    if (url.pathname === "/apk") {
+      if (request.method !== "POST") return new Response("no", { status: 405 });
+      const tok = String(request.headers.get("x-build-token") || "");
+      let rec = null;
+      if (tok) { try { rec = await env.STATE.get("u:" + tok, "json"); } catch (e) {} }
+      if (!rec || !rec.chat) return new Response("no", { status: 403 });
+      try { await env.STATE.delete("u:" + tok); } catch (e) {}
+      const ct = String(request.headers.get("content-type") || "").toLowerCase();
+      if (ct.indexOf("application/json") >= 0) {
+        let reason = "";
+        try {
+          const j = await request.json();
+          reason = String((j && j.reason) || "").replace(/\s+/g, " ").trim().slice(0, 220);
+        } catch (e) {}
+        await say(env, rec.chat, APP_UP_FAIL + (await appFailLine(env, reason)));
+        return new Response("ok", { status: 200 });
+      }
+      let buf = null;
+      try { buf = await request.arrayBuffer(); } catch (e) {}
+      if (!buf || !buf.byteLength) {
+        await say(env, rec.chat, APP_UP_FAIL + "الملف وصل فاضي.");
+        return new Response("ok", { status: 200 });
+      }
+      const fd = new FormData();
+      fd.append("chat_id", String(rec.chat));
+      fd.append("document", new Blob([buf], { type: "application/vnd.android.package-archive" }), (rec.slug || "app") + ".apk");
+      const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
+      if (!res.ok) {
+        console.log("apk send failed", res.status, await res.text());
+        await say(env, rec.chat, "التطبيق اتبنى بس تيليجرام رفض الملف. جرب تاني.");
+        return new Response("ok", { status: 200 });
+      }
+      await say(env, rec.chat, "التطبيق جاهز. الملف اللي فوق ده التطبيق اللي طلبته، نزله وثبته على الموبايل.");
+      return new Response("ok", { status: 200 });
+    }
     if (url.pathname !== "/telegram") return new Response("no", { status: 404 });
 
     // ROUTING
