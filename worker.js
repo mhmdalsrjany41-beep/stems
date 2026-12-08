@@ -42,6 +42,7 @@ const PICK_DEFAULT = "اختار الموديل اللي هستخدمه من د�
 const PICK_CAT = "اختار الفئة الأول. عزل الموسيقى ولا المساعد الذكي.";
 const PICK_SEP = "اختار موديل عزل الموسيقى.";
 const PICK_AI = "اختار موديل المساعد الذكي.";
+const PICK_CODE = "اختار موديل البرمجة.";
 const SAVED = "تمام. هستخدم ";
 const SAVED_AI = "تمام. المساعد هيشتغل بـ ";
 const STALE = "الأغنية دي بقت قديمة عندي. ابعتها تاني.";
@@ -65,6 +66,7 @@ const DEFAULT = "m";
 const CATS = [
   { code: "s", label: "عزل الموسيقى" },
   { code: "a", label: "المساعد الذكي" },
+  { code: "p", label: "البرمجة" },
 ];
 
 // ---- chat: a plain text message is answered by Workers AI, no song involved.
@@ -74,6 +76,7 @@ const CHAT_MODELS = [
   { code: "q", id: "@cf/qwen/qwen3.8-27b", name: "Qwen 3.8 27B", label: "Qwen 3.8 27B أسرع رد ثانية" },
   { code: "l", id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B", label: "Llama 4 Scout 17B رد ثانيتين" },
   { code: "t", id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Llama 3.3 70B", label: "Llama 3.3 70B رد ثانيتين" },
+  { code: "c", cat: "p", id: "@cf/qwen/qwen2.5-coder-32b-instruct", name: "Qwen2.5 Coder 32B", label: "Qwen2.5 Coder 32B بيكتب كود، رد ١٢ ثانية" },
 ];
 const CHAT_DEFAULT = "g";
 const CHAT_TURNS = 6;
@@ -1100,9 +1103,9 @@ function keyboard(prefix, key, marked) {
   };
 }
 
-function chatKeyboard(marked) {
+function chatKeyboard(marked, cat) {
   return {
-    inline_keyboard: CHAT_MODELS.map((x) => [
+    inline_keyboard: CHAT_MODELS.filter((x) => (x.cat || "a") === (cat || "a")).map((x) => [
       { text: x.label + (x.code === marked ? " الافتراضي" : ""), callback_data: "a:" + x.code },
     ]),
   };
@@ -1115,9 +1118,9 @@ function catKeyboard() {
 }
 
 async function catMenu(env, code) {
-  if (code === "a") {
+  if (code === "a" || code === "p") {
     const pref = (await getChatPref(env)) || CHAT_DEFAULT;
-    return { text: PICK_AI, markup: chatKeyboard(pref) };
+    return { text: code === "p" ? PICK_CODE : PICK_AI, markup: chatKeyboard(pref, code) };
   }
   const pref = (await getPref(env)) || DEFAULT;
   return { text: PICK_SEP, markup: keyboard("s", null, pref) };
