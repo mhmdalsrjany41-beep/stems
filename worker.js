@@ -76,6 +76,7 @@ const CHAT_MODELS = [
 ];
 const CHAT_DEFAULT = "g";
 const CHAT_TURNS = 6;
+const CHAT_LIMITS = [8192, 4096, 2048];
 const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
 متعرفش اسم اللي بيكلمك، ومتسألوش عن اسمه، ومتناديهوش بأي اسم. لو هو قالك اسمه بنفسه استخدم الاسم ده في الردود اللي بعده بس.
 
@@ -102,10 +103,10 @@ function cleanAnswer(t) {
     .slice(0, 20000);
 }
 
-async function runChat(env, modelId, history, text) {
+async function runChat(env, modelId, history, text, maxTokens) {
   const out = await env.AI.run(modelId, {
     messages: [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }],
-    max_tokens: 2048,
+    max_tokens: maxTokens || 2048,
     temperature: 0.6,
     chat_template_kwargs: { enable_thinking: false },
   });
@@ -213,10 +214,13 @@ async function chatReply(env, chatId, text) {
   const code = (await getChatPref(env)) || CHAT_DEFAULT;
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let answer = "";
-  try {
-    answer = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text));
-  } catch (e) {
-    console.log("ai failed", model.id, String(e));
+  for (const lim of CHAT_LIMITS) {
+    try {
+      answer = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text, lim));
+      if (answer) break;
+    } catch (e) {
+      console.log("ai failed", model.id, lim, String(e));
+    }
   }
   if (!answer && model.code !== CHAT_DEFAULT) {
     // the chosen model said nothing: answer with the default one so he always gets a reply
