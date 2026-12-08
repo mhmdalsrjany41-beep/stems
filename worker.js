@@ -115,6 +115,7 @@ TOOL: run رقم التشغيل
 const TIKTOK = /(https?:\/\/(?:www\.|m\.)?(?:vm\.tiktok\.com|vt\.tiktok\.com|tiktok\.com)\/[^\s]+)/i;
 const CLIP_AUDIO = /(mp3|mp 3|صوت|أغنية|اغنية|موسيقى|من غير صورة|بدون صورة|بدون فيديو)/i;
 const CLIP_ASK = /(حمّل|حمل|نزّل|نزل|تنزيل|تحميل|هات|عايز|عاوز|ابعت|جيب)/i;
+const CLIP_TALK = /(رأي|راي|اشرح|حلل|فسر|فهمني|معنى|ملخص|خلاصة|اكتب|ليه|ازاي|إيه|ايه)/;
 const CLIP_WAIT = "ثانية واحدة بجيب المقطع.";
 const CLIP_DOWN = "مقدرتش أجيب المقطع ده. جرب رابط تاني أو ابعتلي رابط الملف نفسه.";
 const CLIP_SENT_VIDEO = "دي المقطع.";
@@ -423,27 +424,99 @@ function fileNameFrom(url) {
   }
 }
 
+const EXT_BY_CT = { "application/pdf": ".pdf", "application/zip": ".zip", "application/x-zip-compressed": ".zip", "application/x-rar-compressed": ".rar", "application/x-7z-compressed": ".7z", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/ogg": ".ogg", "audio/wav": ".wav", "video/mp4": ".mp4", "video/webm": ".webm", "text/plain": ".txt", "text/csv": ".csv", "application/json": ".json", "application/epub+zip": ".epub", "application/msword": ".doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "application/vnd.ms-excel": ".xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "application/vnd.ms-powerpoint": ".ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx" };
+
+function cdName(cd) {
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(cd || ""));
+  if (!m) return "";
+  try { return decodeURIComponent(m[1]).slice(0, 80); } catch (e) { return String(m[1]).slice(0, 80); }
+}
+
+function withExt(name, ct) {
+  const base = String(name || "file").replace(/[\\/:*?"<>|]+/g, "_").trim().slice(0, 80) || "file";
+  if (/\.[a-z0-9]{1,6}$/i.test(base)) return base;
+  const ext = EXT_BY_CT[String(ct || "").split(";")[0].trim().toLowerCase()] || "";
+  return base + ext;
+}
+
+async function ghSearchPage(env, url) {
+  try {
+    const u = new URL(url);
+    const q = String(u.searchParams.get("q") || "").trim();
+    if (!q) return "";
+    const kind = String(u.searchParams.get("type") || "repositories");
+    const ep = kind === "code" ? "code" : kind === "users" ? "users" : "repositories";
+    const api = "https://api.github.com/search/" + ep + "?q=" + encodeURIComponent(q) + "&per_page=8";
+    const h = { "user-agent": UA, accept: "application/vnd.github+json" };
+    if (env.GITHUB_TOKEN) h.authorization = "Bearer " + env.GITHUB_TOKEN;
+    const r = await fetch(api, { headers: h });
+    if (!r.ok) return "";
+    const j = await r.json();
+    const items = (j && j.items) || [];
+    if (!items.length) return "";
+    return items
+      .map((it, i) => {
+        const name = it.full_name || it.login || it.name || "";
+        const desc = it.description || "من غير وصف";
+        const lang = it.language ? " - " + it.language : "";
+        const stars = it.stargazers_count != null ? " - " + it.stargazers_count + " نجمة" : "";
+        const link = it.html_url || "";
+        return (i + 1) + ") " + name + " - " + desc + lang + stars + " - " + link;
+      })
+      .join("\n");
+  } catch (e) {
+    console.log("gh search failed", String(e));
+    return "";
+  }
+}
+
 async function sendFile(env, chatId, url, name) {
-  const label = name || fileNameFrom(url);
-  const r = await fetch(url, { headers: { "user-agent": UA }, redirect: "follow" });
-  if (!r.ok) return { ok: false, why: "down" };
+  const clean = String(url || "").trim().replace(/[)\].,;،؛"'<>]+$/, "");
+  let r = null;
+  try {
+    r = await fetch(clean, { headers: { "user-agent": UA, accept: "*/*" }, redirect: "follow" });
+    if (r.status === 403 || r.status === 406) {
+      const r2 = await fetch(clean, { redirect: "follow" });
+      if (r2.ok) r = r2;
+    }
+  } catch (e) {
+    console.log("file fetch threw", String(e));
+    return { ok: false, why: "net" };
+  }
+  if (!r.ok) return { ok: false, why: "http", status: r.status };
+  const ct = String(r.headers.get("content-type") || "").toLowerCase();
+  if (ct.indexOf("text/html") >= 0) {
+    let txt = "";
+    try {
+      if (/^https?:\/\/(www\.)?github\.com\/search/i.test(clean)) txt = await ghSearchPage(env, clean);
+      if (!txt) txt = stripHtml((await r.text()).slice(0, 300000)).slice(0, 3000);
+    } catch (e) {
+      console.log("page read failed", String(e));
+    }
+    return { ok: false, why: "page", text: txt };
+  }
+  const label = withExt(name || cdName(r.headers.get("content-disposition")) || fileNameFrom(clean), ct);
   const cl = Number(r.headers.get("content-length") || 0);
   if (cl && cl > MAX_FILE) return { ok: false, why: "big" };
-  const buf = await r.arrayBuffer();
+  let buf = null;
+  try { buf = await r.arrayBuffer(); } catch (e) {
+    console.log("file body threw", String(e));
+    return { ok: false, why: "net" };
+  }
   if (buf.byteLength > MAX_FILE) return { ok: false, why: "big" };
   if (env.__capture) {
     env.__capture.push({ chat: String(chatId), text: "[document] " + label, bytes: buf.byteLength, buttons: null });
-    return { ok: true };
+    return { ok: true, label: label };
   }
   const fd = new FormData();
   fd.append("chat_id", String(chatId));
-  fd.append("document", new Blob([buf]), label);
+  fd.append("document", new Blob([buf], { type: ct.split(";")[0].trim() || "application/octet-stream" }), label);
   const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
   if (!res.ok) {
     console.log("sendDocument failed", res.status, await res.text());
-    return { ok: false, why: "tg" };
+    return { ok: false, why: "tg", status: res.status };
   }
-  return { ok: true };
+  return { ok: true, label: label };
 }
 
 function sleep(ms) {
@@ -614,9 +687,18 @@ async function chatReply(env, chatId, text) {
       try { sent = await sendFile(env, chatId, arg); } catch (e) { console.log("file failed", String(e)); }
       if (sent.ok) {
         sentFile = true;
-        notes.push("الملف اتبعت للمستخدم خلاص. قوله إنه وصل في سطر واحد ومتبعتوش تاني.");
+        notes.push("الملف اتبعت للمستخدم خلاص باسم " + sent.label + ". قوله إنه وصل في سطر واحد ومتبعتوش تاني.");
       } else if (sent.why === "big") {
         notes.push("الملف أكبر من ١٥ ميجا فمقدرتش أبعته. قول للمستخدم كده بصراحة في سطر واحد.");
+      } else if (sent.why === "page") {
+        notes.push("الرابط ده صفحة ويب مش ملف، فمش هينفع يتبعت كملف. دي أهم حاجة فيها:\n" + String(sent.text || "").slice(0, 3000) + "\n\nرد على المستخدم بالعربي: قوله في أول سطر إن الرابط ده صفحة مش ملف، وبعدين قوله اللي فيها. لو اللي فيها قايمة نتايج، اعرضله أول خمسة بنود، كل بند في سطر لوحده بالاسم والرابط. متقولش إنك نزلت الملف.");
+      } else if (sent.why === "http") {
+        const st = Number(sent.status || 0);
+        notes.push("الرابط رجع خطأ " + st + ". قول للمستخدم في سطر واحد إن الرابط مش شغال" + (st >= 400 && st < 500 ? "، وإنه غالباً محتاج تسجيل دخول أو الرابط قديم أو ناقص" : "") + (st >= 500 ? "، وإن السيرفر صاحب الملف وقع دلوقتي" : "") + ". ولو عنده رابط تاني يبعته.");
+      } else if (sent.why === "net") {
+        notes.push("الاتصال بالرابط فشل خالص من عندي. قول للمستخدم في سطر واحد إن الرابط مش راضي يفتح، واطلب منه يبعت رابط تاني أو يفتحه هو.");
+      } else if (sent.why === "tg") {
+        notes.push("الملف نزل بس تيليجرام رفض يستقبله. قول للمستخدم في سطر واحد إن تيليجرام رفض الملف ده.");
       } else {
         notes.push("الملف مش راضي ينزل. قول للمستخدم كده في سطر واحد.");
       }
@@ -927,7 +1009,7 @@ async function onUpdate(env, ctx, update) {
   // ---- plain text with nothing attached: answer as an assistant
   const raw = (msg.text || "").trim();
   const clip = TIKTOK.exec(raw);
-  if (!audio && clip && (CLIP_ASK.test(raw) || raw.replace(clip[1], "").trim().length < 3)) {
+  if (!audio && clip && !CLIP_TALK.test(raw) && (CLIP_ASK.test(raw) || raw.replace(clip[1], "").trim().length < 3)) {
     ctx.waitUntil((async () => {
       await say(env, chatId, CLIP_WAIT);
       const wantAudio = CLIP_AUDIO.test(raw);
