@@ -2,10 +2,12 @@
 //
 // Telegram webhook -> this Worker.
 //   /start, /help, /model, "not audio", "too big" -> answered here, one Telegram call.
+//   a plain text message -> answered by Workers AI (Gemma), last few turns kept in KV
 //   a song, no saved choice -> model picker (inline buttons, one per line); the tap starts the run
 //   a song, saved choice    -> starts at once with the saved model
 //
 // Secrets: TELEGRAM_BOT_TOKEN, HOOK_SECRET, GITHUB_TOKEN
+// Bindings: STATE (KV), AI (Workers AI)
 // Vars:    REPO, WORKFLOW, OWNER_CHAT_ID
 // KV:      STATE - pending songs (24 h) and the saved model choice
 
@@ -50,6 +52,60 @@ const MODELS = [
   { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW ست مسارات أعلى جودة ٣٦ دقيقة" },
 ];
 const DEFAULT = "m";
+
+// ---- chat: a plain text message is answered by Workers AI, no song involved
+const CHAT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const CHAT_TURNS = 6;
+const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام بتاع محمد، وبترد على محمد نفسه. بترد بالعربي المصري البسيط، بكلام هادي وقصير، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
+ردودك في حدود تلات جمل، وجاوب على أي سؤال يتسأل لك عادي.
+البوت ده بيفصل الصوت عن الموسيقى في الأغاني: بيشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، وبعدها بيختار الموديل من القايمة. لو السؤال عن البوت قوله الكلام ده.
+ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.`;
+const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
+
+function cleanAnswer(t) {
+  return String(t || "")
+    .replace(/\r/g, "")
+    .replace(/^[ \t]*[#*>]+[ \t]*/gm, "")
+    .replace(/\*\*/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 3500);
+}
+
+async function chatReply(env, chatId, text) {
+  const key = "h:" + chatId;
+  let history = [];
+  try {
+    const saved = await env.STATE.get(key, "json");
+    if (Array.isArray(saved)) history = saved;
+  } catch (e) {
+    console.log("chat history read failed", String(e));
+  }
+  const turn = { role: "user", content: text.slice(0, 1500) };
+  let answer = "";
+  try {
+    const out = await env.AI.run(CHAT_MODEL, {
+      messages: [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), turn],
+      max_tokens: 400,
+      temperature: 0.6,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    const pick = out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+    answer = cleanAnswer(pick);
+  } catch (e) {
+    console.log("ai failed", String(e));
+  }
+  if (!answer) {
+    await say(env, chatId, CHAT_DOWN);
+    return;
+  }
+  try {
+    await env.STATE.put(key, JSON.stringify([...history, turn, { role: "assistant", content: answer }].slice(-CHAT_TURNS)), { expirationTtl: 604800 });
+  } catch (e) {
+    console.log("chat history write failed", String(e));
+  }
+  await say(env, chatId, answer);
+}
 
 async function tg(env, method, payload) {
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
@@ -189,6 +245,16 @@ export default {
 
     let audio = msg.audio || msg.voice || msg.document;
     if (msg.document && !String(msg.document.mime_type || "").startsWith("audio/")) audio = null;
+
+    // ---- plain text with nothing attached: answer as an assistant
+    const raw = (msg.text || "").trim();
+    if (!audio && raw) {
+      ctx.waitUntil((async () => {
+        await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+        await chatReply(env, chatId, raw);
+      })());
+      return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-chat": "1" } });
+    }
 
     if (!audio || !audio.file_id) return reply(NOT_AUDIO);
     if (Number(audio.file_size || 0) > MAX_DOWNLOAD) return reply(TOO_BIG);
