@@ -74,6 +74,8 @@ MODEL_KIM = "kim"                # Kim Vocal 2 - MDX-Net, clean vocal, quick
 MODEL_MDX = "mdx23c"             # MDX23C-8KFFT-InstVoc_HQ
 MODEL_MEL = "melband"            # Mel-Band Roformer kim_ft_unwa
 MODEL_SW = "roformer6"           # BS-Roformer SW - six stems in one pass, newer and better than htdemucs_6s
+MODEL_FOUR_FAST = "fourfast"     # htdemucs without --two-stems: vocals, drums, bass, other
+MODEL_FOUR_FT = "fourft"         # htdemucs_ft the same way: the same four, cleaner
 MODEL_LABELS = {
     MODEL_FAST: "الأسرع",
     MODEL_FT: "المتوازن",
@@ -83,6 +85,8 @@ MODEL_LABELS = {
     MODEL_MDX: "MDX23C",
     MODEL_MEL: "ميل باند",
     MODEL_SW: "ستة مسارات أعلى جودة",
+    MODEL_FOUR_FAST: "أربع مسارات سريع",
+    MODEL_FOUR_FT: "أربع مسارات أنضف",
 }
 # the three that run through audio-separator instead of demucs or turbo-roformer
 MODEL_AS_FILES = {
@@ -271,7 +275,8 @@ def pick_model(text):
     for code, name in (("model:f", MODEL_FAST), ("model:m", MODEL_FT),
                        ("model:q", MODEL_ROFORMER), ("model:s", MODEL_SIX),
                        ("model:k", MODEL_KIM), ("model:x", MODEL_MDX),
-                       ("model:b", MODEL_MEL), ("model:w", MODEL_SW)):
+                       ("model:b", MODEL_MEL), ("model:w", MODEL_SW),
+                       ("model:d", MODEL_FOUR_FAST), ("model:e", MODEL_FOUR_FT)):
         if code in text:
             return name
     if "fast" in text or "سريع" in text:
@@ -531,6 +536,33 @@ def separate_sw_six(chat_id, src, started):
         % (MODEL_LABELS[MODEL_SW], arabic_span(time.time() - started)))
 
 
+def separate_four(chat_id, src, started, model):
+    """htdemucs or htdemucs_ft with all four sources: vocals, drums, bass, other.
+
+    Same run as the two-stem choice, so it costs the same time; the only difference is
+    that demucs is not told to fold everything but the vocals into one file.
+    """
+    out_dir = WORK / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    demucs_model = MODEL_FAST if model == MODEL_FOUR_FAST else MODEL_FT
+    subprocess.run([sys.executable, "-m", "demucs", "-n", demucs_model, "--shifts", "0",
+                    "-o", str(out_dir), str(src)], check=True)
+    print("four stems in %.0f s" % (time.time() - started), flush=True)
+    sent = 0
+    for stem, caption in STEM_ORDER:
+        found = next(out_dir.rglob(stem + ".wav"), None)
+        if not found:
+            continue
+        probe(found)
+        send_file(chat_id, package(found, WORK / (stem + ".flac")), caption)
+        sent += 1
+    print("four stems sent: %d" % sent, flush=True)
+    if sent < 2:
+        raise RuntimeError("demucs wrote no usable stems under %s" % out_dir)
+    say(chat_id, "خلصت. الموديل: %s. المدة الفعلية: %s."
+        % (MODEL_LABELS[model], arabic_span(time.time() - started)))
+
+
 def separate_and_send(chat_id, src, model, started):
     out_dir = WORK / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -539,6 +571,9 @@ def separate_and_send(chat_id, src, model, started):
         return
     if model == MODEL_SW:
         separate_sw_six(chat_id, src, started)
+        return
+    if model in (MODEL_FOUR_FAST, MODEL_FOUR_FT):
+        separate_four(chat_id, src, started, model)
         return
     if model == MODEL_ROFORMER:
         vocals, music = separate_quality(src, out_dir)
