@@ -1259,6 +1259,50 @@ async function startSong(env, chatId, rec, code) {
   if (!ok) await say(env, chatId, FAILED);
 }
 
+// ---- the keyboard he always has on screen, three buttons, plain labels
+const KB = {
+  keyboard: [
+    [{ text: "تغيير النموذج" }],
+    [{ text: "فصل الموسيقى عن الصوت" }],
+    [{ text: "تحويل النص إلى كلام" }],
+  ],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
+const TTS_PICK = "اختار الصوت اللي تحب أرد بيه. أصوات تانية هتتضاف بعد كده.";
+const TTS_SAVED = "تمام، سجلت الصوت: ";
+// only voices measured to return real audio, and none of the Egyptian or Iraqi ones
+const VOICES = [
+  { code: "g", label: "جوجل العربي" },
+  { code: "z", label: "سعودي زارية" },
+  { code: "h", label: "سعودي حامد" },
+  { code: "a", label: "سوري أماني" },
+  { code: "l", label: "سوري ليث" },
+  { code: "f", label: "إماراتي فاطمة" },
+  { code: "q", label: "قطري أمل" },
+];
+
+function voiceLabel(code) {
+  const v = VOICES.find((x) => x.code === code);
+  return v ? v.label : "";
+}
+
+function voiceKeyboard(marked) {
+  return {
+    inline_keyboard: VOICES.map((v) => [{ text: v.label + (v.code === marked ? " المختار" : ""), callback_data: "v:" + v.code }]),
+  };
+}
+
+async function getVoicePref(env) {
+  try {
+    const v = await env.STATE.get("vpref");
+    return VOICES.find((x) => x.code === v) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 const VOICE_FAIL = "مقدرتش أسمع الرسالة. جرب تبعت الصوت تاني أو اكتبها في رسالة.";
 
 async function tgJson(env, method, payload) {
@@ -1322,6 +1366,7 @@ async function onUpdate(env, ctx, update) {
     const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const ap = /^ap:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const pf = /^pf:(yes|no):([0-9a-f]{8,16})$/.exec(data);
+    const vp = /^v:([a-z]{1,4})$/.exec(data);
     await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
     ctx.waitUntil((async () => {
       if (c) {
@@ -1383,6 +1428,13 @@ async function onUpdate(env, ctx, update) {
         }
         return;
       }
+      if (vp) {
+        const v = VOICES.find((x) => x.code === vp[1]);
+        if (!v) { await say(env, chatId, "الصوت ده مش موجود."); return; }
+        try { await env.STATE.put("vpref", v.code); } catch (e) {}
+        await say(env, chatId, TTS_SAVED + v.label);
+        return;
+      }
       if (pf) {
         const id = pf[2];
         if (pf[1] === "no") {
@@ -1442,7 +1494,14 @@ async function onUpdate(env, ctx, update) {
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-sent": String(sent) } });
   };
 
-  if (text.startsWith("/start")) return reply(START);
+  if (text.startsWith("/start")) return reply(START, KB);
+  // the three keyboard buttons, before anything else so a file being open cannot swallow them
+  if (text === "تغيير النموذج") return reply(PICK_CAT, catKeyboard());
+  if (text === "فصل الموسيقى عن الصوت") return reply(NOT_AUDIO, KB);
+  if (text === "تحويل النص إلى كلام") {
+    const vp = await getVoicePref(env);
+    return reply(TTS_PICK + (vp ? "\n" + TTS_SAVED + vp.label : ""), voiceKeyboard(vp ? vp.code : null));
+  }
   if (text.startsWith("/help")) return reply(HELP);
   if (text.startsWith("/change_model") || text.startsWith("/model") || text.startsWith("/models")) {
     return reply(PICK_CAT, catKeyboard());
