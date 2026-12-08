@@ -1338,9 +1338,14 @@ async function ttsSaved(env) {
   return { lang: lang || null, voice: voice || null };
 }
 
+async function ttsArm(env, chatId) {
+  try { await env.STATE.put("ttsmode:" + chatId, "1", { expirationTtl: 900 }); } catch (e) {}
+}
+
 async function ttsEntry(env, chatId) {
   const s = await ttsSaved(env);
   if (s.lang && s.voice) {
+    await ttsArm(env, chatId);
     await say(env, chatId, "الصوت المختار: " + s.voice + ".\n" + TTS_ASK, {
       inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:sv:g" }]],
     });
@@ -1614,7 +1619,7 @@ async function onUpdate(env, ctx, update) {
         try { await env.STATE.put("ttslang", tvc[1]); } catch (e) {}
         const voice = "جوجل " + ttsLangLabel(tvc[1]);
         try { await env.STATE.put("ttsvoice", voice); } catch (e) {}
-        try { await env.STATE.put("ttsmode:" + chatId, "1", { expirationTtl: 3600 }); } catch (e) {}
+        await ttsArm(env, chatId);
         await say(env, chatId, "تم اختيار الصوت " + voice + ". " + TTS_ASK);
         return;
       }
@@ -1712,6 +1717,8 @@ async function onUpdate(env, ctx, update) {
 
   // ---- a voice note is the instruction itself: hear it, then treat it as typed text
   if (msg.voice && msg.voice.file_id) {
+    // a voice note is always answered in text, and it cancels any pending one-time TTS
+    try { await env.STATE.delete("ttsmode:" + chatId); } catch (e) {}
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       let heard = "";
@@ -1773,6 +1780,7 @@ async function onUpdate(env, ctx, update) {
     let ttsOn = null;
     try { ttsOn = await env.STATE.get("ttsmode:" + chatId); } catch (e) {}
     if (ttsOn) {
+      try { await env.STATE.delete("ttsmode:" + chatId); } catch (e) {}
       ctx.waitUntil((async () => {
         await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
         await ttsConvert(env, chatId, raw);
