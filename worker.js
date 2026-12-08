@@ -9,54 +9,44 @@
 // Vars:    REPO, WORKFLOW, OWNER_CHAT_ID
 // KV:      STATE - pending songs (24 h) and the saved model choice
 
-const START = `أهلاً 👋
-ابعتلي ملف الأغنية MP3 أو M4A، لحد ٢٠ ميجا، وأنا أبعتلك ملفين: الصوت لوحده، والموسيقى لوحدها.
+const START = `أهلاً.
+ابعتلي ملف الأغنية MP3 أو M4A لحد ٢٠ ميجا وأنا أبعتلك المسارات اللي تختارها.
 
-الوقت لأغنية ٤ دقايق:
-الأسرع: حوالي ٣ دقايق.
-المتوازن: حوالي ٨ دقايق. ده الافتراضي.
-الأقوى: من ٢٠ لـ ٤٠ دقيقة.
-الست مسارات: حوالي دقيقتين، وفيه نسخة أعلى جودة بتاخد وقت طويل أوي.
+اختار الموديل من القائمة وكل واحد مكتوب جنبه وقته لأغنية ٤ دقايق.
 
-الأوامر:
+الأوامر
 /start بدء البوت
-/change_model تغيير نموذج عزل الموسيقى
+/change_model تغيير الموديل
 /help المساعدة`;
 
-const HELP = `إزاي تستعملني:
-١. ابعت الأغنية كملف صوت MP3 أو M4A. الحد الأقصى ٢٠ ميجا، لأن تلجرام مش بيسمحلي أسحب أكبر من كده.
-٢. أول ما توصل، هبدأ بالموديل اللي اخترته آخر مرة، وأقولك اسمه. أول مرة هسألك تختار.
-٣. الأوقات لأغنية ٤ دقايق: الأسرع حوالي ٣ دقايق، المتوازن حوالي ٨، والأقوى من ٢٠ لـ ٤٠ دقيقة.
-٤. عايز تغيّر الموديل؟ اكتب /change_model وادوس على اللي تحبه. من غير ما تبعت الأغنية تاني.
-٥. لما أخلص هبعتلك ملفين، ورسالة فيها اسم الموديل والمدة الفعلية.
+const HELP = `إزاي تستعملني.
 
-مش لازم تسيب التطبيق مفتوح، الملفات هتوصلك عادي.
+ابعت الأغنية كملف صوت MP3 أو M4A والحد الأقصى ٢٠ ميجا.
+أول ما توصل برد عليك إنها وصلت.
+بعدها تختار الموديل من القائمة وكل واحد مكتوب جنبه وقته.
+عايز تغيّر الموديل اكتب /change_model واختار من القائمة من غير ما تبعت الأغنية تاني.
+مش لازم تسيب التطبيق مفتوح والملفات هتوصلك عادي.`;
 
-الأوامر:
-/start بدء البوت
-/change_model تغيير نموذج عزل الموسيقى
-/help المساعدة`;
-
-const NOT_AUDIO = "ابعتلي الأغنية كملف صوت (MP3 أو M4A) وأنا أفصلك الصوت عن الموسيقى.";
-const TOO_BIG = "الملف أكبر من ٢٠ ميجا، وتلجرام مش بيسمحلي أسحبه. ابعته MP3 أو M4A.";
-const FAILED = "البوت مش شغال دلوقتي، فيه مشكلة في حساب جيتهب بتاعك. مش هقدر أفصلك أغاني لحد ما تتحل، وهتوصلك رسالة مني فيها التفاصيل.";
-const PICK = "وصلت الأغنية. اختار الموديل:";
-const PICK_DEFAULT = "اختار الموديل اللي هستخدمه من دلوقتي. هفتكره، ومش هسألك تاني. تقدر تغيّره بـ /model.";
+const NOT_AUDIO = "ابعتلي الأغنية كملف صوت MP3 أو M4A وأنا أفصلك الصوت عن الموسيقى.";
+const TOO_BIG = "الملف أكبر من ٢٠ ميجا وتلجرام مش بيسمحلي أسحبه. ابعته MP3 أو M4A.";
+const FAILED = "البوت مش شغال دلوقتي فيه مشكلة في حساب جيتهب. مش هقدر أفصلك أغاني لحد ما تتحل.";
+const PICK = "وصلت الأغنية. اختار الموديل.";
+const PICK_DEFAULT = "اختار الموديل اللي هستخدمه من دلوقتي. هفتكره ومش هسألك تاني. تقدر تغيّره بـ /change_model.";
 const SAVED = "تمام. هستخدم ";
 const STALE = "الأغنية دي بقت قديمة عندي. ابعتها تاني.";
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024;
 
 const MODELS = [
-  // every line carries the real model name, what it gives, and the measured time on
-  // his runner (4-CPU GitHub runner, 4-minute song). Times are measured, never guessed.
-  { code: "f", name: "htdemucs", label: "htdemucs · أسرع · صوت + موسيقى · ~٢ دقيقة" },
-  { code: "s", name: "htdemucs_6s", label: "htdemucs_6s · ست مسارات · ~دقيقتين" },
-  { code: "d", name: "htdemucs 4", label: "htdemucs · أربع مسارات · سريع · ~٢ دقيقة" },
-  { code: "m", name: "htdemucs_ft", label: "htdemucs_ft · متوازن · صوت + موسيقى · ~٧ دقايق" },
-  { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft · أربع مسارات · أنضف · ~٧ دقايق" },
-  { code: "q", name: "BS-Roformer", label: "BS-Roformer · أقوى صوت · صوت + موسيقى · ~١٦ دقيقة" },
-  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW · ست مسارات · أعلى جودة · بطيء جدًا، وقته بيتقاس" },
+  // the real model name first, then what comes out, then the time measured on his
+  // runner for a 4-minute song. Plain words only: no separators, no symbols.
+  { code: "f", name: "htdemucs", label: "htdemucs أسرع دقيقتين" },
+  { code: "s", name: "htdemucs_6s", label: "htdemucs_6s ست مسارات دقيقتين" },
+  { code: "d", name: "htdemucs 4", label: "htdemucs أربع مسارات دقيقتين" },
+  { code: "m", name: "htdemucs_ft", label: "htdemucs_ft متوازن سبع دقايق" },
+  { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft أربع مسارات سبع دقايق" },
+  { code: "q", name: "BS-Roformer", label: "BS-Roformer أقوى صوت ١٦ دقيقة" },
+  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW ست مسارات أعلى جودة وقته بيتقاس" },
 ];
 const DEFAULT = "m";
 
@@ -104,14 +94,14 @@ async function getPref(env) {
 function keyboard(prefix, key, marked) {
   return {
     inline_keyboard: MODELS.map((x) => [
-      { text: x.label + (x.code === marked ? " (الافتراضي)" : ""), callback_data: prefix + ":" + x.code + (key ? ":" + key : "") },
+      { text: x.label + (x.code === marked ? " الافتراضي" : ""), callback_data: prefix + ":" + x.code + (key ? ":" + key : "") },
     ]),
   };
 }
 
 async function startSong(env, chatId, rec, code) {
   const model = MODELS.find((x) => x.code === code);
-  await say(env, chatId, "بدأت بالموديل " + model.name + ". هبعتلك الملفين أول ما يخلصوا.");
+  await say(env, chatId, "بدأت بـ " + model.name + ". هبعتلك الملفات أول ما تخلص.");
   const inputs = {
     chat_id: String(chatId),
     update_id: String(Date.now()),
