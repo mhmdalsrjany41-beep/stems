@@ -76,10 +76,11 @@ const CHAT_MODELS = [
 ];
 const CHAT_DEFAULT = "g";
 const CHAT_TURNS = 6;
-const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي وقصير، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
+const CHAT_SYSTEM = `انت المساعد الذكي اللي جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
 متعرفش اسم اللي بيكلمك، ومتسألوش عن اسمه، ومتناديهوش بأي اسم. لو هو قالك اسمه بنفسه استخدم الاسم ده في الردود اللي بعده بس.
-ردودك في حدود تلات جمل، وجاوب على أي سؤال يتسأل لك عادي.
+
 البوت ده بيفصل الصوت عن الموسيقى في الأغاني: بيشتغل على ملف MP3 أو M4A لحد ٢٠ ميجا، وبعدها بيختار الموديل من القايمة. لو السؤال عن البوت قوله الكلام ده.
+طول ردك على قد اللي اتطلب بالظبط. لو طلب قصة أو شرح طويل اكتبه كامل من أوله لآخره من غير اختصار ومن غير ملخص، ولو طلب تلخيص لخص، ولو السؤال بسيط رد بجملة أو اتنين. ومتسيبش الرد ناقص في النص.
 ولو طلب منك صورة أو رسمة، اكتب أول حاجة في ردك سطر واحد بس بالشكل ده وبالإنجليزي: IMG: وصف تفصيلي للصورة، وبعدين سطر قصير للمستخدم بالعربي.
 ولو السؤال عام جاوب عادي، ولو مش متأكد من معلومة قول إنك مش متأكد بدل ما تألف.`;
 const CHAT_DOWN = "مش قادر أرد دلوقتي. جرب تاني بعد شوية.";
@@ -98,13 +99,13 @@ function cleanAnswer(t) {
     .replace(/\*\*/g, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
-    .slice(0, 3500);
+    .slice(0, 20000);
 }
 
 async function runChat(env, modelId, history, text) {
   const out = await env.AI.run(modelId, {
     messages: [{ role: "system", content: CHAT_SYSTEM }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }],
-    max_tokens: 400,
+    max_tokens: 2048,
     temperature: 0.6,
     chat_template_kwargs: { enable_thinking: false },
   });
@@ -154,6 +155,52 @@ async function sendPhoto(env, chatId, bytes, caption) {
   return r.ok;
 }
 
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function runWithTyping(env, chatId, fn) {
+  let done = false;
+  const keep = (async () => {
+    for (let i = 0; i < 60 && !done; i++) {
+      try {
+        await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      } catch (e) {}
+      await sleep(4200);
+    }
+  })();
+  try {
+    return await fn();
+  } finally {
+    done = true;
+  }
+}
+
+function chunkText(t, max) {
+  const s = String(t || "").trim();
+  if (s.length <= max) return s ? [s] : [];
+  const out = [];
+  let rest = s;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf("\n", max);
+    if (cut < max * 0.5) cut = rest.lastIndexOf(" ", max);
+    if (cut < max * 0.5) cut = max;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+async function sayLong(env, chatId, text) {
+  const parts = chunkText(text, 3900);
+  for (let i = 0; i < parts.length; i++) {
+    if (i) await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+    await say(env, chatId, parts[i]);
+  }
+}
+
 async function chatReply(env, chatId, text) {
   const key = "h:" + chatId;
   let history = [];
@@ -167,7 +214,7 @@ async function chatReply(env, chatId, text) {
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let answer = "";
   try {
-    answer = await runChat(env, model.id, history, text);
+    answer = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text));
   } catch (e) {
     console.log("ai failed", model.id, String(e));
   }
@@ -211,7 +258,7 @@ async function chatReply(env, chatId, text) {
     if (bytes) await sendPhoto(env, chatId, bytes, spoken || "");
     else await say(env, chatId, IMG_DOWN);
   } else {
-    await say(env, chatId, spoken);
+    await sayLong(env, chatId, spoken);
   }
 
   const turn = { role: "user", content: text.slice(0, 1500) };
