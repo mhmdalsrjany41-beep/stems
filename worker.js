@@ -48,11 +48,15 @@ const STALE = "الأغنية دي بقت قديمة عندي. ابعتها تا
 const MAX_DOWNLOAD = 20 * 1024 * 1024;
 
 const MODELS = [
-  { code: "f", name: "الأسرع", label: "أسرع - حوالي ٣ دقايق - فيه صدى موسيقى تحت الصوت" },
-  { code: "m", name: "المتوازن", label: "متوازن - حوالي ٨ دقايق - قريب جدًا من الأقوى" },
-  { code: "q", name: "الأقوى", label: "الأقوى - من ٢٠ لـ ٤٠ دقيقة - أنضف صوت" },
-  { code: "s", name: "ستة مسارات", label: "ستة مسارات - حوالي دقيقتين - كل آلة لوحدها، والصوت أقل من المتوازن" },
-  { code: "w", name: "ستة مسارات أعلى جودة", label: "ستة مسارات أعلى جودة - بطيء جدًا (ساعة أو أكتر) - أنضف ست مسارات، وفيه جيتار وبيانو" },
+  // every line carries the real model name, what it gives, and the measured time on
+  // his runner (4-CPU GitHub runner, 4-minute song). Times are measured, never guessed.
+  { code: "f", name: "htdemucs", label: "htdemucs · أسرع · صوت + موسيقى · ~٢ دقيقة" },
+  { code: "s", name: "htdemucs_6s", label: "htdemucs_6s · ست مسارات · ~دقيقتين" },
+  { code: "d", name: "htdemucs 4", label: "htdemucs · أربع مسارات · سريع · ~٢ دقيقة" },
+  { code: "m", name: "htdemucs_ft", label: "htdemucs_ft · متوازن · صوت + موسيقى · ~٧ دقايق" },
+  { code: "e", name: "htdemucs_ft 4", label: "htdemucs_ft · أربع مسارات · أنضف · ~٧ دقايق" },
+  { code: "q", name: "BS-Roformer", label: "BS-Roformer · أقوى صوت · صوت + موسيقى · ~١٦ دقيقة" },
+  { code: "w", name: "BS-Roformer SW", label: "BS-Roformer SW · ست مسارات · أعلى جودة · بطيء جدًا، وقته بيتقاس" },
 ];
 const DEFAULT = "m";
 
@@ -147,8 +151,8 @@ export default {
       }
       const t0 = Date.now();
       const data = String(cq.data || "");
-      const m = /^m:([fmqsw]):([0-9a-f]{8,24})$/.exec(data);
-      const s = /^s:([fmqsw])$/.exec(data);
+      const m = /^m:([fmqswdekxb]):([0-9a-f]{8,24})$/.exec(data);
+      const s = /^s:([fmqswdekxb])$/.exec(data);
       await tg(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
       ctx.waitUntil((async () => {
         if (s) {
