@@ -193,7 +193,7 @@ async function runChat(env, modelId, history, text, maxTokens, notes, extra) {
   const sys = extra ? CHAT_SYSTEM + "\n\n" + extra : CHAT_SYSTEM;
   const messages = [{ role: "system", content: sys }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }];
   for (const n of notes || []) messages.push({ role: "user", content: String(n).slice(0, 6000) });
-  const out = await env.AI.run(modelId, {
+  const out = await aiRun(env, modelId, {
     messages,
     max_tokens: maxTokens || 2048,
     temperature: 0.6,
@@ -209,7 +209,7 @@ function wantsImage(t) {
 }
 
 async function englishPrompt(env, modelId, text) {
-  const out = await env.AI.run(modelId, {
+  const out = await aiRun(env, modelId, {
     messages: [
       { role: "system", content: "Turn what the user asked for into one detailed English image prompt of at most 60 words. Answer with the prompt only, no quotes and no explanation." },
       { role: "user", content: String(text || "").slice(0, 500) },
@@ -222,7 +222,7 @@ async function englishPrompt(env, modelId, text) {
 }
 
 async function makeImage(env, prompt) {
-  const out = await env.AI.run(IMG_MODEL, { prompt: String(prompt).slice(0, 800), steps: 4 });
+  const out = await aiRun(env, IMG_MODEL, { prompt: String(prompt).slice(0, 800), steps: 4 });
   const b64 = out && (out.image || (out.result && out.result.image));
   if (!b64 || typeof b64 !== "string") throw new Error("no image in the answer");
   const raw = atob(b64);
@@ -241,7 +241,7 @@ async function sendPhoto(env, chatId, bytes, caption) {
   if (caption) form.append("caption", caption);
   form.append("photo", new Blob([bytes], { type: "image/jpeg" }), "image.jpg");
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, { method: "POST", body: form });
-  if (!r.ok) console.log("sendPhoto failed", r.status, await r.text());
+  if (!r.ok) safeLog("sendPhoto failed", r.status, await r.text());
   return r.ok;
 }
 
@@ -269,6 +269,50 @@ function b64enc(s) {
   return btoa(t);
 }
 
+// one retry for anything that can fail for a moment (timeout, 429, 5xx),
+// and a log line that can never carry a key, a token or what he typed
+function safeLog() {
+  const parts = [];
+  for (let i = 0; i < arguments.length; i++) {
+    let v = arguments[i];
+    if (v && typeof v === "object" && !(v instanceof Error)) { try { v = JSON.stringify(v); } catch (e) { v = "[obj]"; } }
+    parts.push(scrubKey(v));
+  }
+  console.log("[stems]", parts.join(" "));
+}
+
+function transientStatus(s) {
+  return s === 408 || s === 425 || s === 429 || s >= 500;
+}
+
+async function retryOnce(fn, label) {
+  let first = null;
+  try {
+    first = await fn();
+  } catch (e) {
+    safeLog("retry", label || "call", (e && e.message) || e);
+    await new Promise((r) => setTimeout(r, 400));
+    return await fn();
+  }
+  if (first && first.__retry) {
+    await new Promise((r) => setTimeout(r, 400));
+    return await fn();
+  }
+  return first;
+}
+
+async function fetchRetry(url, init, label) {
+  const out = await retryOnce(async () => {
+    const r = await fetch(url, init);
+    return transientStatus(r.status) ? { __retry: true, r } : { __retry: false, r };
+  }, label || "fetch");
+  return out && out.r ? out.r : out;
+}
+
+async function aiRun(env, modelId, opts) {
+  return retryOnce(() => env.AI.run(modelId, opts), "ai " + String(modelId));
+}
+
 async function ghFetch(env, path, opts, ctx) {
   const o = opts || {};
   const repo = (ctx && ctx.repo) || env.REPO;
@@ -280,11 +324,11 @@ async function ghFetch(env, path, opts, ctx) {
     "x-github-api-version": "2022-11-28",
   };
   if (o.body) h["content-type"] = "application/json";
-  const r = await fetch("https://api.github.com" + path, {
+  const r = await fetchRetry("https://api.github.com" + path, {
     method: o.method || "GET",
     headers: h,
     body: o.body ? JSON.stringify(o.body) : undefined,
-  });
+  }, "github " + path);
   const t = await r.text();
   let j = null;
   try { j = t ? JSON.parse(t) : null; } catch (e) {}
@@ -414,9 +458,9 @@ async function wikiSearch(q) {
 
 async function webSearch(q) {
   let s = "";
-  try { s = await mwmblSearch(q); } catch (e) { console.log("mwmbl failed", String(e)); }
+  try { s = await mwmblSearch(q); } catch (e) { safeLog("mwmbl failed", String(e)); }
   if (!s) {
-    try { s = await wikiSearch(q); } catch (e) { console.log("wiki failed", String(e)); }
+    try { s = await wikiSearch(q); } catch (e) { safeLog("wiki failed", String(e)); }
   }
   return s;
 }
@@ -480,7 +524,7 @@ async function ghSearchPage(env, url) {
       })
       .join("\n");
   } catch (e) {
-    console.log("gh search failed", String(e));
+    safeLog("gh search failed", String(e));
     return "";
   }
 }
@@ -495,7 +539,7 @@ async function sendFile(env, chatId, url, name) {
       if (r2.ok) r = r2;
     }
   } catch (e) {
-    console.log("file fetch threw", String(e));
+    safeLog("file fetch threw", String(e));
     return { ok: false, why: "net" };
   }
   if (!r.ok) return { ok: false, why: "http", status: r.status };
@@ -506,7 +550,7 @@ async function sendFile(env, chatId, url, name) {
       if (/^https?:\/\/(www\.)?github\.com\/search/i.test(clean)) txt = await ghSearchPage(env, clean);
       if (!txt) txt = stripHtml((await r.text()).slice(0, 300000)).slice(0, 3000);
     } catch (e) {
-      console.log("page read failed", String(e));
+      safeLog("page read failed", String(e));
     }
     return { ok: false, why: "page", text: txt };
   }
@@ -515,7 +559,7 @@ async function sendFile(env, chatId, url, name) {
   if (cl && cl > MAX_FILE) return { ok: false, why: "big" };
   let buf = null;
   try { buf = await r.arrayBuffer(); } catch (e) {
-    console.log("file body threw", String(e));
+    safeLog("file body threw", String(e));
     return { ok: false, why: "net" };
   }
   if (buf.byteLength > MAX_FILE) return { ok: false, why: "big" };
@@ -528,7 +572,7 @@ async function sendFile(env, chatId, url, name) {
   fd.append("document", new Blob([buf], { type: ct.split(";")[0].trim() || "application/octet-stream" }), label);
   const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
   if (!res.ok) {
-    console.log("sendDocument failed", res.status, await res.text());
+    safeLog("sendDocument failed", res.status, await res.text());
     return { ok: false, why: "tg", status: res.status };
   }
   return { ok: true, label: label };
@@ -582,7 +626,7 @@ async function appsPR(env, branch, title, body) {
 async function appsDispatch(env, ref, inputs) {
   const ctx = appsCtx(env);
   const r = await ghFetch(env, "/repos/" + ctx.repo + "/actions/workflows/" + APPS_WORKFLOW + "/dispatches", { method: "POST", body: { ref, inputs } }, ctx);
-  if (!r.ok) console.log("apps dispatch failed", r.status);
+  if (!r.ok) safeLog("apps dispatch failed", r.status);
   return r.ok;
 }
 
@@ -679,7 +723,7 @@ async function appSpec(env, text) {
   const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await env.AI.run(model.id, {
+    const r = await aiRun(env, model.id, {
       messages: [{ role: "system", content: APP_SYSTEM }, { role: "user", content: String(text).slice(0, 1200) }],
       max_tokens: 700,
       temperature: 0.3,
@@ -687,7 +731,7 @@ async function appSpec(env, text) {
     });
     out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
   } catch (e) {
-    console.log("app spec failed", String(e));
+    safeLog("app spec failed", String(e));
     return null;
   }
   const m = /\{[\s\S]*\}/.exec(out);
@@ -704,7 +748,7 @@ async function appFailLine(env, reason) {
   if (!reason) return "اللوج مش واضح. جرب تاني أو غير الطلب شوية.";
   const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
   try {
-    const r = await env.AI.run(model.id, {
+    const r = await aiRun(env, model.id, {
       messages: [
         { role: "system", content: "انت تترجم سبب فشل بناء تطبيق أندرويد لسطر عربي واحد بسيط لصاحب التطبيق. سطر واحد بس، من غير أكواد ولا مسارات ولا رموز ولا إيموجي. لو السبب مش واضح قول إن البناء فشل ومش عارف السبب بالظبط." },
         { role: "user", content: String(reason).slice(0, 400) },
@@ -716,7 +760,7 @@ async function appFailLine(env, reason) {
     const t = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "").replace(/\s+/g, " ").trim();
     if (t) return t.slice(0, 300);
   } catch (e) {
-    console.log("app fail line failed", String(e));
+    safeLog("app fail line failed", String(e));
   }
   return reason;
 }
@@ -729,7 +773,7 @@ async function startApp(env, chatId, text) {
   try {
     await env.STATE.put("ap:" + id, JSON.stringify({ spec, at: Date.now() }), { expirationTtl: 3600 });
   } catch (e) {
-    console.log("app pending failed", String(e));
+    safeLog("app pending failed", String(e));
     await say(env, chatId, APP_BAD);
     return;
   }
@@ -743,6 +787,7 @@ async function startApp(env, chatId, text) {
 }
 
 async function buildApp(env, chatId, rec) {
+  await say(env, chatId, "ماشي، بجهز التطبيق.");
   const spec = (rec && rec.spec) || {};
   const slug = "app-" + Date.now().toString(36);
   const branch = "bot/" + slug;
@@ -752,19 +797,19 @@ async function buildApp(env, chatId, rec) {
   let wrote = 0;
   for (const f of files) {
     let done = false;
-    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60)); } catch (e) { console.log("app put failed", f.path, String(e)); }
+    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60)); } catch (e) { safeLog("app put failed", f.path, String(e)); }
     if (done) wrote++;
   }
   if (!wrote) { await say(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية."); return; }
   let url = "";
   try {
     url = await appsPR(env, branch, "تطبيق: " + String(spec.name || slug).slice(0, 80), "تطبيق اتبنى من البوت.\n\nالاسم: " + String(spec.name || "") + "\nالعنوان: " + String(spec.title || ""));
-  } catch (e) { console.log("app pr failed", String(e)); }
+  } catch (e) { safeLog("app pr failed", String(e)); }
   const token = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, "");
   try {
     await env.STATE.put("u:" + token, JSON.stringify({ chat: String(chatId), slug, name: String(spec.name || "") }), { expirationTtl: 7200 });
   } catch (e) {
-    console.log("app token failed", String(e));
+    safeLog("app token failed", String(e));
     await say(env, chatId, "مقدرتش أجهز الطلب. جرب تاني بعد شوية.");
     return;
   }
@@ -838,8 +883,8 @@ async function sendDocText(env, chatId, name, content) {
   fd.append("document", new Blob([buf], { type: "text/plain; charset=utf-8" }), String(name || "file.txt"));
   try {
     const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
-    if (!res.ok) { console.log("file sendDocument failed", res.status, await res.text()); return false; }
-  } catch (e) { console.log("file sendDocument threw", String(e)); return false; }
+    if (!res.ok) { safeLog("file sendDocument failed", res.status, await res.text()); return false; }
+  } catch (e) { safeLog("file sendDocument threw", String(e)); return false; }
   return true;
 }
 
@@ -851,7 +896,7 @@ async function startFileEdit(env, chatId, id, ask) {
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await env.AI.run(model.id, {
+    const r = await aiRun(env, model.id, {
       messages: [
         { role: "system", content: FILE_SYSTEM },
         { role: "user", content: "الملف اسمه " + String(rec.name || "file") + ":\n" + String(rec.content).slice(0, 30000) + "\n\nالتغيير المطلوب: " + String(ask || "").slice(0, 800) },
@@ -860,7 +905,7 @@ async function startFileEdit(env, chatId, id, ask) {
       temperature: 0.2,
     });
     out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
-  } catch (e) { console.log("file edit model failed", String(e)); }
+  } catch (e) { safeLog("file edit model failed", String(e)); }
   const plan = parseEdits(out);
   if (!plan) { await say(env, chatId, FILE_BAD); return; }
   let content = String(rec.content);
@@ -875,7 +920,7 @@ async function startFileEdit(env, chatId, id, ask) {
   try {
     await env.STATE.put("pfd:" + id2, JSON.stringify({ name: String(rec.name || "file.txt"), content, why: plan.why, at: Date.now() }), { expirationTtl: 3600 });
   } catch (e) {
-    console.log("file pending failed", String(e));
+    safeLog("file pending failed", String(e));
     await say(env, chatId, FILE_BAD);
     return;
   }
@@ -943,7 +988,7 @@ async function chatReply(env, chatId, text) {
     const saved = await env.STATE.get(key, "json");
     if (Array.isArray(saved)) history = saved;
   } catch (e) {
-    console.log("chat history read failed", String(e));
+    safeLog("chat history read failed", String(e));
   }
   let memExtra = "";
   try {
@@ -954,7 +999,7 @@ async function chatReply(env, chatId, text) {
     if (sum && sum.text) bits.push("ملخص الكلام اللي فات: " + String(sum.text).slice(0, 600));
     if (bits.length) memExtra = bits.join("\n");
   } catch (e) {
-    console.log("memory read failed", String(e));
+    safeLog("memory read failed", String(e));
   }
   const code = (await getChatPref(env)) || CHAT_DEFAULT;
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
@@ -973,7 +1018,7 @@ async function chatReply(env, chatId, text) {
         draft = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text, lim, notes, memExtra));
         if (draft) break;
       } catch (e) {
-        console.log("ai failed", model.id, lim, String(e));
+        safeLog("ai failed", model.id, lim, String(e));
       }
     }
     if (!draft) break;
@@ -1041,7 +1086,7 @@ async function chatReply(env, chatId, text) {
           note = "حالة التشغيل:\n" + ((await ghRun(env, arg)) || "مش لاقي التشغيل ده");
         }
       } catch (e) {
-        console.log("code tool failed", kind, String(e));
+        safeLog("code tool failed", kind, String(e));
         note = "الأداة دي فشلت دلوقتي. كمّل من غيرها أو جرب تاني.";
       }
       notes.push(note);
@@ -1058,16 +1103,16 @@ async function chatReply(env, chatId, text) {
     lastTool = sig;
     if (kind === "search") {
       let found = "";
-      try { found = await webSearch(arg); } catch (e) { console.log("search failed", String(e)); }
+      try { found = await webSearch(arg); } catch (e) { safeLog("search failed", String(e)); }
       if (found) lastFound = found;
       notes.push("نتيجة البحث عن: " + arg + "\n" + (found || "مفيش نتايج") + "\n\nاكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL.");
     } else if (kind === "open") {
       let page = "";
-      try { page = await readPage(arg); } catch (e) { console.log("open failed", String(e)); }
+      try { page = await readPage(arg); } catch (e) { safeLog("open failed", String(e)); }
       notes.push("محتوى الصفحة " + arg + ":\n" + (page || "الصفحة مش راضية تفتح") + "\n\nاكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL.");
     } else {
       let sent = { ok: false, why: "down" };
-      try { sent = await sendFile(env, chatId, arg); } catch (e) { console.log("file failed", String(e)); }
+      try { sent = await sendFile(env, chatId, arg); } catch (e) { safeLog("file failed", String(e)); }
       if (sent.ok) {
         sentFile = true;
         notes.push("الملف اتبعت للمستخدم خلاص باسم " + sent.label + ". قوله إنه وصل في سطر واحد ومتبعتوش تاني.");
@@ -1095,7 +1140,7 @@ async function chatReply(env, chatId, text) {
     try {
       await env.STATE.put("pc:" + id, JSON.stringify({ id, files, summary, at: Date.now() }), { expirationTtl: 3600 });
     } catch (e) {
-      console.log("pending write failed", String(e));
+      safeLog("pending write failed", String(e));
       await say(env, chatId, NO_CHANGE);
       return;
     }
@@ -1112,7 +1157,7 @@ async function chatReply(env, chatId, text) {
     try {
       answer = stripTool(await runChat(env, model.id, history, text, 2048, notes.concat(["اكتب دلوقتي الرد النهائي للمستخدم بالعربي في كلام عادي من غير أي سطر TOOL ومن غير أي أداة."]), memExtra));
     } catch (e) {
-      console.log("final answer failed", String(e));
+      safeLog("final answer failed", String(e));
     }
   }
   if (!answer && lastFound) answer = "دي نتايج البحث:\n" + lastFound;
@@ -1123,7 +1168,7 @@ async function chatReply(env, chatId, text) {
     try {
       answer = stripTool(await runChat(env, fallback.id, history, text, 2048, null, memExtra));
     } catch (e) {
-      console.log("ai fallback failed", fallback.id, String(e));
+      safeLog("ai fallback failed", fallback.id, String(e));
     }
   }
   answer = stripTool(answer);
@@ -1143,7 +1188,7 @@ async function chatReply(env, chatId, text) {
       try {
         prompt = await englishPrompt(env, model.id, text);
       } catch (e) {
-        console.log("image prompt failed", String(e));
+        safeLog("image prompt failed", String(e));
       }
     }
     if (!spoken) await say(env, chatId, IMG_WAIT);
@@ -1152,7 +1197,7 @@ async function chatReply(env, chatId, text) {
       try {
         bytes = await makeImage(env, prompt);
       } catch (e) {
-        console.log("image failed", String(e));
+        safeLog("image failed", String(e));
       }
     }
     if (bytes) await sendPhoto(env, chatId, bytes, spoken || "");
@@ -1166,10 +1211,10 @@ async function chatReply(env, chatId, text) {
   try {
     await env.STATE.put(key, JSON.stringify(fresh), { expirationTtl: 604800 });
   } catch (e) {
-    console.log("chat history write failed", String(e));
+    safeLog("chat history write failed", String(e));
   }
   if (fresh.length % 6 === 0) {
-    try { await refreshMemory(env, chatId, fresh); } catch (e) { console.log("memory refresh failed", String(e)); }
+    try { await refreshMemory(env, chatId, fresh); } catch (e) { safeLog("memory refresh failed", String(e)); }
   }
 }
 
@@ -1178,12 +1223,18 @@ async function tg(env, method, payload) {
     if (method === "deleteMessage") env.__capture.push({ chat: String(payload.chat_id), text: "[delete] " + payload.message_id, bytes: 0, buttons: null });
     return true;
   }
-  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!r.ok) console.log(method, "failed", r.status, await r.text());
+  let r = null;
+  try {
+    r = await fetchRetry(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }, "tg " + method);
+  } catch (e) {
+    safeLog("tg", method, "threw", (e && e.message) || e);
+    return false;
+  }
+  if (!r.ok) safeLog(method, "failed", r.status, await r.text());
   return r.ok;
 }
 
@@ -1213,7 +1264,7 @@ async function dispatch(env, inputs) {
     },
     body: JSON.stringify({ ref: "main", inputs }),
   });
-  if (!r.ok) console.log("dispatch failed", r.status, await r.text());
+  if (!r.ok) safeLog("dispatch failed", r.status, await r.text());
   return r.ok;
 }
 
@@ -1325,6 +1376,9 @@ const GEM_NOKEY = "مفيش مفتاح جيميني محفوظ. اضغط تحو�
 const GEM_QUOTA = "حد جيميني المجاني خلص النهاردة، وهو 10 مقاطع في اليوم. ده النص زي ما هو:";
 const GEM_LONG = "النص طويل على جيميني، هحوّل أول 2000 حرف.";
 const GEM_PICK = "اختار صوت جيميني.";
+const TTS_CH = "تغيير";
+const TTS_CH_LANG = "تغيير اللغة";
+const TTS_CH_SVC = "تغيير الخدمة";
 // the 30 prebuilt Gemini voices, the real voice name first so it stays visible
 const GEM_VOICES = [
   { name: "Zephyr", desc: "مشرق" },
@@ -1372,8 +1426,18 @@ function ttsLangKeyboard() {
   return { inline_keyboard: TTS_LANGS.map((l) => [{ text: l.label, callback_data: "t:lg:" + l.code }]) };
 }
 
+function ttsSvcKeyboardCh(lang) {
+  return { inline_keyboard: [
+    [{ text: TTS_CH_LANG, callback_data: "t:ch:lg" }],
+    [{ text: "جوجل", callback_data: "t:sv:g" }, { text: "جيميني", callback_data: "t:sv:m" }],
+  ] };
+}
+
 function ttsVoiceKeyboard(lang) {
-  return { inline_keyboard: [[{ text: "جوجل " + ttsLangLabel(lang), callback_data: "t:vc:" + lang }]] };
+  return { inline_keyboard: [
+    [{ text: TTS_CH_SVC, callback_data: "t:ch:sv" }],
+    [{ text: "جوجل " + ttsLangLabel(lang), callback_data: "t:vc:" + lang }],
+  ] };
 }
 
 function gemVoiceKeyboard(page) {
@@ -1387,6 +1451,7 @@ function gemVoiceKeyboard(page) {
   if (page > 0) nav.push({ text: "السابق", callback_data: "t:gv:" + (page - 1) });
   if (end < GEM_VOICES.length) nav.push({ text: "التالي", callback_data: "t:gv:" + (page + 1) });
   if (nav.length) rows.push(nav);
+  rows.unshift([{ text: TTS_CH_SVC, callback_data: "t:ch:sv" }]);
   return { inline_keyboard: rows };
 }
 
@@ -1425,20 +1490,20 @@ async function geminiTts(env, text, voice) {
   };
   let r = null;
   try {
-    r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + GEM_MODEL + ":generateContent", {
+    r = await fetchRetry("https://generativelanguage.googleapis.com/v1beta/models/" + GEM_MODEL + ":generateContent", {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
-    });
+    }, "gemini tts");
   } catch (e) {
-    console.log("gemini fetch failed", scrubKey(e && e.message));
+    safeLog("gemini fetch failed", scrubKey(e && e.message));
     return { err: "net" };
   }
   if (r.status === 429) return { err: "quota" };
   if (!r.ok) {
     let t = "";
     try { t = await r.text(); } catch (e) {}
-    console.log("gemini http", r.status, scrubKey(t));
+    safeLog("gemini http", r.status, scrubKey(t));
     return { err: "http" };
   }
   let j = null;
@@ -1447,7 +1512,7 @@ async function geminiTts(env, text, voice) {
   const part = parts.find((x) => x && (x.inlineData || x.inline_data));
   const d = part ? (part.inlineData || part.inline_data) : null;
   if (!d || !d.data) {
-    console.log("gemini no audio");
+    safeLog("gemini no audio");
     return { err: "noaudio" };
   }
   return { ok: true, bytes: b64Bytes(d.data), mime: d.mimeType || d.mime_type || "audio/wav" };
@@ -1469,23 +1534,31 @@ async function ttsArm(env, chatId) {
   try { await env.STATE.put("ttsmode:" + chatId, "1", { expirationTtl: 900 }); } catch (e) {}
 }
 
+// his setup is saved per service: switching to the other one never wipes it,
+// and the key is never touched by switching
 async function ttsEntry(env, chatId) {
   const s = await ttsSaved(env);
-  if (s.svc === "m" && (await gemKey(env))) {
+  if (s.svc === "m") {
+    if (!(await gemKey(env))) {
+      try { await env.STATE.put("gemask:" + chatId, "1", { expirationTtl: 600 }); } catch (e) {}
+      await say(env, chatId, GEM_KEY_ASK);
+      return;
+    }
+    if (!s.gvoice) { await gemVoicesPage(env, chatId, 0); return; }
     await ttsArm(env, chatId);
-    await say(env, chatId, "الصوت المختار: جيميني " + (s.gvoice || "Kore") + ".\n" + TTS_ASK, {
-      inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:ch" }]],
+    await say(env, chatId, "الصوت: جيميني " + s.gvoice + ".\n" + TTS_ASK, {
+      inline_keyboard: [[{ text: TTS_CH, callback_data: "t:ch" }]],
     });
     return;
   }
-  if (s.svc !== "m" && s.lang && s.voice) {
+  if (s.lang) {
     await ttsArm(env, chatId);
-    await say(env, chatId, "الصوت المختار: " + s.voice + ".\n" + TTS_ASK, {
-      inline_keyboard: [[{ text: "تغيير الصوت", callback_data: "t:ch" }]],
+    await say(env, chatId, "الصوت: جوجل " + ttsLangLabel(s.lang) + ".\n" + TTS_ASK, {
+      inline_keyboard: [[{ text: TTS_CH, callback_data: "t:ch" }]],
     });
     return;
   }
-  await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
+  await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard());
 }
 
 function ttsChunks(text, max) {
@@ -1519,9 +1592,9 @@ async function googleTts(text, lang) {
   const parts = [];
   for (const c of chunks) {
     try {
-      const r = await fetch("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=" + encodeURIComponent(lang) + "&q=" + encodeURIComponent(c), {
+      const r = await fetchRetry("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=" + encodeURIComponent(lang) + "&q=" + encodeURIComponent(c), {
         headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-      });
+      }, "google tts");
       if (!r.ok) return null;
       const b = new Uint8Array(await r.arrayBuffer());
       if (!b.length) return null;
@@ -1550,10 +1623,10 @@ async function sendAudioFile(env, chatId, bytes, title, mime, filename) {
       fd.append("title", String(title).slice(0, 60));
       fd.append(field, new Blob([bytes], { type: mime }), filename);
       const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, { method: "POST", body: fd });
-      if (!r.ok) console.log(method, "failed", r.status);
+      if (!r.ok) safeLog(method, "failed", r.status);
       return r.ok;
     } catch (e) {
-      console.log(method, "error", String(e));
+      safeLog(method, "error", String(e));
       return false;
     }
   };
@@ -1566,6 +1639,10 @@ async function sendAudioMp3(env, chatId, bytes, title) {
 }
 
 async function ttsConvert(env, chatId, text) {
+  await ttsConvertOnce(env, chatId, text);
+}
+
+async function ttsConvertOnce(env, chatId, text) {
   const s = await ttsSaved(env);
   await say(env, chatId, TTS_BUSY);
   if (s.svc === "m") {
@@ -1612,10 +1689,10 @@ async function refreshMemory(env, chatId, history) {
   const model = CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await env.AI.run(model.id, { messages: [{ role: "user", content: ask.slice(0, 7000) }], max_tokens: 700, temperature: 0.3 });
+    const r = await aiRun(env, model.id, { messages: [{ role: "user", content: ask.slice(0, 7000) }], max_tokens: 700, temperature: 0.3 });
     out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
   } catch (e) {
-    console.log("memory model failed", String(e));
+    safeLog("memory model failed", String(e));
     return;
   }
   const lines = out.split("\n").map((x) => x.trim()).filter(Boolean);
@@ -1636,7 +1713,7 @@ async function refreshMemory(env, chatId, history) {
     if (summary) await env.STATE.put("sum:" + chatId, JSON.stringify({ text: summary, at: Date.now() }), { expirationTtl: 2592000 });
     if (facts.length) await env.STATE.put("facts:" + chatId, JSON.stringify(facts.slice(0, 20)), { expirationTtl: 2592000 });
   } catch (e) {
-    console.log("memory write failed", String(e));
+    safeLog("memory write failed", String(e));
   }
 }
 
@@ -1649,7 +1726,7 @@ async function tgJson(env, method, payload) {
     body: JSON.stringify(payload),
   });
   if (!r.ok) {
-    console.log(method, "failed", r.status, await r.text());
+    safeLog(method, "failed", r.status, await r.text());
     return null;
   }
   try { return await r.json(); } catch (e) { return null; }
@@ -1670,7 +1747,7 @@ async function transcribeVoice(env, fileId) {
   for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
   let b64 = "";
   try { b64 = btoa(bin); } catch (e) { return ""; }
-  const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "ar", vad_filter: true });
+  const out = await aiRun(env, "@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "ar", vad_filter: true });
   const res = (out && out.result) || out || {};
   const info = res.transcription_info || {};
   if (Number(info.duration_after_vad || 0) < 0.4) return "";
@@ -1750,7 +1827,7 @@ async function onUpdate(env, ctx, update) {
         let written = 0;
         for (const f of rec.files) {
           let done = false;
-          try { done = await putFile(env, branch, f.path, f.content, "bot: " + String(rec.summary || "").split("\n")[0].slice(0, 60)); } catch (e) { console.log("put failed", String(e)); }
+          try { done = await putFile(env, branch, f.path, f.content, "bot: " + String(rec.summary || "").split("\n")[0].slice(0, 60)); } catch (e) { safeLog("put failed", String(e)); }
           if (done) written++;
         }
         if (!written) {
@@ -1760,7 +1837,7 @@ async function onUpdate(env, ctx, update) {
         let url = "";
         try {
           url = await openPR(env, branch, "تغيير من البوت: " + String(rec.summary || "").split("\n")[0].slice(0, 80), "طلب من صاحب المستودع عن طريق البوت.\n\n" + String(rec.summary || ""));
-        } catch (e) { console.log("pr failed", String(e)); }
+        } catch (e) { safeLog("pr failed", String(e)); }
         try { await env.STATE.delete("pc:" + id); } catch (e) {}
         if (url) {
           await say(env, chatId, "خلصت. كتبت " + written + " ملف في الفرع " + branch + " وفتحت طلب دمج.\n" + url + "\nالكود اللي في main زي ما هو، مش هيتغير غير لما تدمج بنفسك.");
@@ -1769,9 +1846,17 @@ async function onUpdate(env, ctx, update) {
         }
         return;
       }
-      if (data === "t:ch") {
+      if (data === "t:ch:lg") {
         try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
-        await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
+        await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard());
+        return;
+      }
+      if (data === "t:ch" || data === "t:ch:sv") {
+        try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        let lang = null;
+        try { lang = await env.STATE.get("ttslang"); } catch (e) {}
+        if (lang) await say(env, chatId, "اللغة: " + ttsLangLabel(lang) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(lang));
+        else await say(env, chatId, TTS_PICK_SVC, ttsSvcKeyboard());
         return;
       }
       if (tgv) {
@@ -1785,24 +1870,35 @@ async function onUpdate(env, ctx, update) {
         try { await env.STATE.put("gvoice", v.name); } catch (e) {}
         try { await env.STATE.put("ttssvc", "m"); } catch (e) {}
         await ttsArm(env, chatId);
-        await say(env, chatId, "تم اختيار الصوت جيميني " + v.name + ". " + TTS_ASK);
+        await say(env, chatId, "الصوت: جيميني " + v.name + ".\n" + TTS_ASK, {
+          inline_keyboard: [[{ text: TTS_CH, callback_data: "t:ch:sv" }]],
+        });
         return;
       }
       if (tsv) {
         try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
+        let lang = null;
+        try { lang = await env.STATE.get("ttslang"); } catch (e) {}
+        if (!lang) { await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard()); return; }
+        try { await env.STATE.put("ttssvc", tsv[1] === "m" ? "m" : "g"); } catch (e) {}
         if (tsv[1] === "m") {
           if (await gemKey(env)) { await gemVoicesPage(env, chatId, 0); return; }
           try { await env.STATE.put("gemask:" + chatId, "1", { expirationTtl: 600 }); } catch (e) {}
           await say(env, chatId, GEM_KEY_ASK);
           return;
         }
-        try { await env.STATE.put("ttssvc", "g"); } catch (e) {}
-        await say(env, chatId, TTS_PICK_LANG, ttsLangKeyboard());
+        await say(env, chatId, "اللغة: " + ttsLangLabel(lang) + ".\nالخدمة: جوجل.\n" + TTS_PICK_VOICE, ttsVoiceKeyboard(lang));
         return;
       }
       if (tlg) {
         try { await env.STATE.put("ttslang", tlg[1]); } catch (e) {}
-        await say(env, chatId, TTS_PICK_VOICE, ttsVoiceKeyboard(tlg[1]));
+        let svc = null;
+        try { svc = await env.STATE.get("ttssvc"); } catch (e) {}
+        if (svc === "g") {
+          await say(env, chatId, "اللغة: " + ttsLangLabel(tlg[1]) + ".\nالخدمة: جوجل.\n" + TTS_PICK_VOICE, ttsVoiceKeyboard(tlg[1]));
+          return;
+        }
+        await say(env, chatId, "اللغة: " + ttsLangLabel(tlg[1]) + ".\n" + TTS_PICK_SVC, ttsSvcKeyboardCh(tlg[1]));
         return;
       }
       if (tvc) {
@@ -1810,7 +1906,9 @@ async function onUpdate(env, ctx, update) {
         const voice = "جوجل " + ttsLangLabel(tvc[1]);
         try { await env.STATE.put("ttsvoice", voice); } catch (e) {}
         await ttsArm(env, chatId);
-        await say(env, chatId, "تم اختيار الصوت " + voice + ". " + TTS_ASK);
+        await say(env, chatId, "الصوت: " + voice + ".\n" + TTS_ASK, {
+          inline_keyboard: [[{ text: TTS_CH, callback_data: "t:ch:sv" }]],
+        });
         return;
       }
       if (pf) {
@@ -1849,7 +1947,7 @@ async function onUpdate(env, ctx, update) {
       try {
         rec = await env.STATE.get("f:" + m[2], "json");
       } catch (e) {
-        console.log("state read failed", String(e));
+        safeLog("state read failed", String(e));
       }
       if (!rec || !rec.file_id) {
         await say(env, chatId, STALE);
@@ -1918,7 +2016,7 @@ async function onUpdate(env, ctx, update) {
         return;
       }
       try { await env.STATE.delete("gemask:" + chatId); } catch (e) {}
-      try { await env.STATE.put("gemkey", rawKey); } catch (e) { console.log("gemkey save failed"); await say(env, chatId, GEM_KEY_ERR); return; }
+      try { await env.STATE.put("gemkey", rawKey); } catch (e) { safeLog("gemkey save failed"); await say(env, chatId, GEM_KEY_ERR); return; }
       try { await env.STATE.put("ttssvc", "m"); } catch (e) {}
       await say(env, chatId, GEM_KEY_OK);
       await gemVoicesPage(env, chatId, 0);
@@ -1933,7 +2031,7 @@ async function onUpdate(env, ctx, update) {
     ctx.waitUntil((async () => {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
       let heard = "";
-      try { heard = await transcribeVoice(env, msg.voice.file_id); } catch (e) { console.log("voice failed", String(e)); }
+      try { heard = await transcribeVoice(env, msg.voice.file_id); } catch (e) { safeLog("voice failed", String(e)); }
       if (!cleanHeard(heard)) { await say(env, chatId, VOICE_FAIL); return; }
       let curId = null;
       try { curId = await env.STATE.get("pfcur:" + chatId); } catch (e) {}
@@ -1953,7 +2051,7 @@ async function onUpdate(env, ctx, update) {
       try {
         await env.STATE.put("pf:" + id, JSON.stringify({ name: String(msg.document.file_name || "file.txt"), content, at: Date.now() }), { expirationTtl: 7200 });
         await env.STATE.put("pfcur:" + chatId, id, { expirationTtl: 7200 });
-      } catch (e) { console.log("file store failed", String(e)); }
+      } catch (e) { safeLog("file store failed", String(e)); }
       await say(env, chatId, FILE_START + "\n" + FILE_ASK);
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-file": "1" } });
@@ -1971,7 +2069,7 @@ async function onUpdate(env, ctx, update) {
       await say(env, chatId, CLIP_WAIT);
       const wantAudio = CLIP_AUDIO.test(raw);
       let got = null;
-      try { got = await tiktokFile(clip[1], wantAudio); } catch (e) { console.log("clip failed", String(e)); }
+      try { got = await tiktokFile(clip[1], wantAudio); } catch (e) { safeLog("clip failed", String(e)); }
       if (!got) { await say(env, chatId, CLIP_DOWN); return; }
       const sent = await sendFile(env, chatId, got.url, got.name);
       if (sent.ok) await say(env, chatId, wantAudio ? CLIP_SENT_AUDIO : CLIP_SENT_VIDEO);
@@ -1982,7 +2080,7 @@ async function onUpdate(env, ctx, update) {
   }
   if (!audio && raw && APP_ASK.test(raw)) {
     ctx.waitUntil((async () => {
-      try { await startApp(env, chatId, raw); } catch (e) { console.log("app start failed", String(e)); await say(env, chatId, APP_BAD); }
+      try { await startApp(env, chatId, raw); } catch (e) { safeLog("app start failed", String(e)); await say(env, chatId, APP_BAD); }
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-app": "1" } });
   }
@@ -2031,7 +2129,7 @@ async function onUpdate(env, ctx, update) {
   try {
     await env.STATE.put("f:" + key, JSON.stringify(rec), { expirationTtl: 86400 });
   } catch (e) {
-    console.log("state write failed", String(e));
+    safeLog("state write failed", String(e));
   }
   return reply(PICK, keyboard("m", key, DEFAULT));
 }
@@ -2068,7 +2166,7 @@ export default {
       fd.append("document", new Blob([buf], { type: "application/vnd.android.package-archive" }), (rec.slug || "app") + ".apk");
       const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
       if (!res.ok) {
-        console.log("apk send failed", res.status, await res.text());
+        safeLog("apk send failed", res.status, await res.text());
         await say(env, rec.chat, "التطبيق اتبنى بس تيليجرام رفض الملف. جرب تاني.");
         return new Response("ok", { status: 200 });
       }
