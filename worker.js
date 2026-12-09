@@ -191,7 +191,7 @@ function cleanAnswer(t) {
 
 async function runChat(env, modelId, history, text, maxTokens, notes, extra) {
   const sys = extra ? CHAT_SYSTEM + "\n\n" + extra : CHAT_SYSTEM;
-  const messages = [{ role: "system", content: sys }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 1500) }];
+  const messages = [{ role: "system", content: sys }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 6000) }];
   for (const n of notes || []) messages.push({ role: "user", content: String(n).slice(0, 6000) });
   const out = await aiRun(env, modelId, {
     messages,
@@ -456,6 +456,23 @@ async function mwmblSearch(q) {
   return out.join("\n");
 }
 
+async function bingSearch(q) {
+  const u = "https://www.bing.com/search?format=rss&q=" + encodeURIComponent(q);
+  const r = await fetch(u, { headers: { "user-agent": UA } });
+  if (!r.ok) return "";
+  const xml = await r.text();
+  const out = [];
+  const re = /<item>([\s\S]*?)<\/item>/g;
+  let m;
+  while ((m = re.exec(xml)) && out.length < 6) {
+    const t = stripHtml((/<title>([\s\S]*?)<\/title>/.exec(m[1]) || [])[1] || "");
+    const l = stripHtml((/<link>([\s\S]*?)<\/link>/.exec(m[1]) || [])[1] || "").replace(/ /g, "");
+    const d = stripHtml((/<description>([\s\S]*?)<\/description>/.exec(m[1]) || [])[1] || "").slice(0, 200);
+    if (t && l) out.push((out.length + 1) + ") " + t + " - " + l + (d ? " - " + d : ""));
+  }
+  return out.join("\n");
+}
+
 async function wikiSearch(q) {
   const u = "https://ar.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=" + encodeURIComponent(q);
   const r = await fetch(u, { headers: { "user-agent": "stems-bot/1.0" } });
@@ -468,6 +485,9 @@ async function wikiSearch(q) {
 async function webSearch(q) {
   let s = "";
   try { s = await mwmblSearch(q); } catch (e) { safeLog("mwmbl failed", String(e)); }
+  if (!s) {
+    try { s = await bingSearch(q); } catch (e) { safeLog("bing failed", String(e)); }
+  }
   if (!s) {
     try { s = await wikiSearch(q); } catch (e) { safeLog("wiki failed", String(e)); }
   }
@@ -1388,7 +1408,7 @@ async function chatReply(env, chatId, text) {
     await sayLong(env, chatId, spoken);
   }
 
-  const turn = { role: "user", content: text.slice(0, 1500) };
+  const turn = { role: "user", content: text.slice(0, 4000) };
   const fresh = [...history, turn, { role: "assistant", content: spoken || answer }].slice(-CHAT_TURNS);
   try {
     await env.STATE.put(key, JSON.stringify(fresh), { expirationTtl: 604800 });
