@@ -1552,7 +1552,7 @@ const GEM_MODEL = "gemini-3.8-flash-tts";
 const GEM_PAGE = 10;
 const GEM_KEY_ASK = "ابعت مفتاح جيميني هنا في رسالة لوحدها. هحفظه وأمسح رسالتك على طول، ومش هيتكتب في أي رد.";
 const GEM_KEY_OK = "تم الحفظ بنجاح.";
-const GEM_KEY_BAD = "ده مش شكل مفتاح جيميني. ابعت المفتاح اللي بيبدأ بـ AIza تاني.";
+const GEM_KEY_BAD = "ده مش شكل مفتاح جيميني. ابعت المفتاح اللي بيبدأ بـ AIza أو AQ. تاني.";
 const GEM_KEY_ERR = "مقدرتش أحفظ المفتاح. جرب تاني.";
 const GEM_NOKEY = "مفيش مفتاح جيميني محفوظ. اضغط تحويل النص إلى كلام واختار جيميني.";
 const GEM_QUOTA = "حد جيميني المجاني خلص النهاردة، وهو 10 مقاطع في اليوم. ده النص زي ما هو:";
@@ -1689,7 +1689,16 @@ async function gemKey(env) {
 
 // the key must never reach a log line, so anything key shaped is replaced first
 function scrubKey(s) {
-  return String(s || "").replace(/AIza[0-9A-Za-z_-]+/g, "[key]").slice(0, 200);
+  // Google API keys come in two shapes: the old AIza... form and the newer AQ.<payload> form
+  return String(s || "").replace(/AQ\.[0-9A-Za-z_.-]{16,}/g, "[key]").replace(/AIza[0-9A-Za-z_-]+/g, "[key]").slice(0, 200);
+}
+
+// a Gemini key is either the old AIza... shape or the newer AQ.<payload> shape
+function isGemKey(k) {
+  const s = String(k || "").trim();
+  if (!s) return false;
+  if (/^AIza[0-9A-Za-z_-]{30,60}$/.test(s)) return true;
+  return /^AQ\.[0-9A-Za-z_.-]{16,200}$/.test(s);
 }
 
 function b64Bytes(b64) {
@@ -2282,7 +2291,7 @@ async function onUpdate(env, ctx, update) {
     const rawKey = String(msg.text || "").trim();
     ctx.waitUntil((async () => {
       if (msg.message_id) { try { await tg(env, "deleteMessage", { chat_id: chatId, message_id: msg.message_id }); } catch (e) {} }
-      if (!/^AIza[0-9A-Za-z_-]{30,60}$/.test(rawKey)) {
+      if (!isGemKey(rawKey)) {
         await say(env, chatId, GEM_KEY_BAD);
         return;
       }
