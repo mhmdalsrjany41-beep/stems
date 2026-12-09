@@ -262,6 +262,15 @@ const NEW_TOOL = /^[ \t]*TOOL[ \t]*:[ \t]*newfile[ \t]+(\S+)[ \t]*\r?\n[ \t]*CON
 const NO_CHANGE = "مقدرتش أجهز التغيير ده.";
 const PENDING_GONE = "التغيير ده انتهت صلاحيته. اطلبه تاني.";
 
+function bytesB64(bytes) {
+  const b = bytes || new Uint8Array(0);
+  let t = "";
+  for (let i = 0; i < b.length; i += 8192) {
+    t += String.fromCharCode.apply(null, b.subarray(i, Math.min(i + 8192, b.length)));
+  }
+  return btoa(t);
+}
+
 function b64enc(s) {
   const b = new TextEncoder().encode(String(s));
   let t = "";
@@ -608,10 +617,10 @@ async function appsBranch(env, name) {
   return c.ok || c.status === 422;
 }
 
-async function appsPut(env, branch, path, content, message) {
+async function appsPut(env, branch, path, content, message, raw) {
   const ctx = appsCtx(env);
   const cur = await ghFetch(env, "/repos/" + ctx.repo + "/contents/" + ghPath(path) + "?ref=" + encodeURIComponent(branch), null, ctx);
-  const body = { message: String(message || "app").slice(0, 200), content: b64enc(content), branch };
+  const body = { message: String(message || "app").slice(0, 200), content: raw ? String(content) : b64enc(content), branch };
   if (cur.ok && cur.json && cur.json.sha) body.sha = cur.json.sha;
   const r = await ghFetch(env, "/repos/" + ctx.repo + "/contents/" + ghPath(path), { method: "PUT", body }, ctx);
   return r.ok;
@@ -638,8 +647,10 @@ function xmlEsc(v) {
   return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-// the whole app is four plain files, written by the bot into its own repo
-function appFiles(slug, spec) {
+// the whole app is a handful of plain files, written by the bot into its own repo:
+// a real icon from a generated logo, a Material theme, right to left layout and
+// two working screens (a list and a detail screen with a back button).
+function appFiles(slug, spec, logo) {
   const s = String(slug).replace(/[^a-z0-9]/g, "") || "app";
   const pkg = "stems." + s;
   const name = String((spec && spec.name) || "تطبيق").trim().slice(0, 60) || "تطبيق";
@@ -647,14 +658,19 @@ function appFiles(slug, spec) {
   const body = String((spec && spec.body) || "").trim().slice(0, 1200);
   const items = Array.isArray(spec && spec.items) ? spec.items.map((x) => String(x).trim().slice(0, 200)).filter(Boolean).slice(0, 6) : [];
   const root = "apps/" + slug + "/";
+  const hasLogo = !!(logo && logo.length);
   const itemsJava = items.length ? items.map((x) => '            "' + jsEsc(x) + '"').join(",\n") : "";
   const java = `package ${pkg};
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -667,56 +683,210 @@ public class MainActivity extends Activity {
 ${itemsJava}
     };
 
+    private static final int BRAND = Color.rgb(24, 96, 76);
+    private static final int BRAND_DEEP = Color.rgb(14, 62, 49);
+    private static final int INK = Color.rgb(22, 28, 36);
+    private static final int INK_SOFT = Color.rgb(88, 99, 112);
+    private static final int PAGE = Color.rgb(245, 247, 249);
+    private static final int CARD = Color.WHITE;
+
+    private float d;
+    private ScrollView scroller;
+    private int open = -1;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        float d = getResources().getDisplayMetrics().density;
-        int pad = (int) (20 * d);
+        d = getResources().getDisplayMetrics().density;
+        scroller = new ScrollView(this);
+        scroller.setBackgroundColor(PAGE);
+        scroller.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        setContentView(scroller);
+        showHome();
+    }
 
+    private int dp(int v) {
+        return (int) (v * d);
+    }
+
+    private TextView label(String text, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setLineSpacing(dp(4), 1f);
+        if (bold) {
+            t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        }
+        return t;
+    }
+
+    private GradientDrawable panel(int fill, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    private View bar(String heading, boolean back) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundColor(BRAND);
+        row.setPadding(dp(18), dp(18), dp(18), dp(18));
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        int logoId = getResources().getIdentifier("logo", "drawable", getPackageName());
+        if (logoId != 0) {
+            ImageView mark = new ImageView(this);
+            mark.setImageResource(logoId);
+            mark.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            mark.setBackground(panel(BRAND_DEEP, 16));
+            mark.setClipToOutline(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(56), dp(56));
+            lp.setMarginEnd(dp(14));
+            mark.setLayoutParams(lp);
+            row.addView(mark);
+        }
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView head = label(heading, 21, Color.WHITE, true);
+        column.addView(head);
+        if (back) {
+            TextView sub = label("اضغط رجوع للقائمة", 13, Color.rgb(206, 228, 220), false);
+            sub.setPadding(0, dp(4), 0, 0);
+            column.addView(sub);
+        }
+        row.addView(column);
+
+        if (back) {
+            TextView out = label("رجوع", 16, Color.WHITE, true);
+            out.setPadding(dp(14), dp(10), dp(14), dp(10));
+            out.setBackground(panel(BRAND_DEEP, 12));
+            out.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showHome();
+                }
+            });
+            row.addView(out);
+        }
+        return row;
+    }
+
+    private View card(View inside) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad, pad, pad);
-        box.setBackgroundColor(Color.WHITE);
-        box.setLayoutDirection(LinearLayout.LAYOUT_DIRECTION_LOCALE);
+        box.setBackground(panel(CARD, 16));
+        box.setElevation(dp(2));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(16), 0, dp(16), dp(12));
+        box.setLayoutParams(lp);
+        box.addView(inside);
+        return box;
+    }
 
-        TextView head = new TextView(this);
-        head.setText(TITLE);
-        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
-        head.setTextColor(Color.rgb(16, 24, 40));
-        head.setGravity(Gravity.START);
-        box.addView(head);
+    private void swap(View top, View rest) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        page.setBackgroundColor(PAGE);
+        page.addView(top);
+        if (rest != null) {
+            page.addView(rest);
+        }
+        scroller.removeAllViews();
+        scroller.addView(page);
+        scroller.scrollTo(0, 0);
+    }
 
+    private void showHome() {
+        open = -1;
+        LinearLayout bodyBox = new LinearLayout(this);
+        bodyBox.setOrientation(LinearLayout.VERTICAL);
+        bodyBox.setPadding(0, dp(16), 0, dp(20));
+
+        LinearLayout first = new LinearLayout(this);
+        first.setOrientation(LinearLayout.VERTICAL);
+        first.setPadding(0, 0, 0, dp(4));
+        first.addView(label(TITLE, 24, INK, true));
         if (BODY.length() > 0) {
-            TextView text = new TextView(this);
-            text.setText(BODY);
-            text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            text.setTextColor(Color.rgb(51, 61, 81));
-            text.setPadding(0, (int) (14 * d), 0, 0);
-            box.addView(text);
+            TextView text = label(BODY, 16, INK_SOFT, false);
+            text.setPadding(0, dp(8), 0, 0);
+            first.addView(text);
+        }
+        bodyBox.addView(card(first));
+
+        for (int i = 0; i < ITEMS.length; i++) {
+            final int at = i;
+            LinearLayout rowBox = new LinearLayout(this);
+            rowBox.setOrientation(LinearLayout.HORIZONTAL);
+            rowBox.setGravity(Gravity.CENTER_VERTICAL);
+            TextView line = label(ITEMS[i], 17, INK, false);
+            line.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            rowBox.addView(line);
+            TextView arrow = label("‹", 24, BRAND, true);
+            arrow.setPadding(dp(10), 0, 0, 0);
+            rowBox.addView(arrow);
+            View box = card(rowBox);
+            box.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showDetail(at);
+                }
+            });
+            bodyBox.addView(box);
         }
 
-        for (String line : ITEMS) {
-            TextView row = new TextView(this);
-            row.setText(line);
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            row.setTextColor(Color.rgb(51, 61, 81));
-            row.setPadding(0, (int) (10 * d), 0, 0);
-            box.addView(row);
-        }
+        swap(bar(TITLE, false), bodyBox);
+    }
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
-        setContentView(scroll);
+    private void showDetail(int at) {
+        if (at < 0 || at >= ITEMS.length) {
+            showHome();
+            return;
+        }
+        open = at;
+        LinearLayout bodyBox = new LinearLayout(this);
+        bodyBox.setOrientation(LinearLayout.VERTICAL);
+        bodyBox.setPadding(0, dp(16), 0, dp(20));
+        LinearLayout inside = new LinearLayout(this);
+        inside.setOrientation(LinearLayout.VERTICAL);
+        TextView head = label(ITEMS[at], 22, INK, true);
+        inside.addView(head);
+        TextView note = label(TITLE, 14, INK_SOFT, false);
+        note.setPadding(0, dp(10), 0, 0);
+        inside.addView(note);
+        bodyBox.addView(card(inside));
+        swap(bar(TITLE, true), bodyBox);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (open >= 0) {
+            showHome();
+            return;
+        }
+        super.onBackPressed();
     }
 }
 `;
-  return [
+  const files = [
     { path: root + "settings.gradle", content: "pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\ndependencyResolutionManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\nrootProject.name = \"app\"\n" },
     { path: root + "build.gradle", content: "plugins {\n    id 'com.android.application' version '8.5.2'\n}\n\nandroid {\n    namespace '" + pkg + "'\n    compileSdk 34\n\n    defaultConfig {\n        applicationId '" + pkg + "'\n        minSdk 24\n        targetSdk 34\n        versionCode 1\n        versionName '1.0'\n    }\n\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n}\n" },
-    { path: root + "src/main/AndroidManifest.xml", content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n\n    <application\n        android:label="' + xmlEsc(name) + '"\n        android:theme="@android:style/Theme.Material.Light.NoActionBar">\n\n        <activity\n            android:name=".MainActivity"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n' },
+    { path: root + "src/main/AndroidManifest.xml", content: '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n\n    <application\n        android:allowBackup="true"\n        android:supportsRtl="true"\n        android:label="' + xmlEsc(name) + '"' + (hasLogo ? '\n        android:icon="@drawable/logo"' : '') + '\n        android:theme="@style/AppTheme">\n\n        <activity\n            android:name=".MainActivity"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.LAUNCHER" />\n            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n' },
+    { path: root + "src/main/res/values/styles.xml", content: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">\n        <item name="android:colorPrimary">#18604C</item>\n        <item name="android:colorPrimaryDark">#0E3E31</item>\n        <item name="android:colorAccent">#2E9E7E</item>\n        <item name="android:statusBarColor">#0E3E31</item>\n        <item name="android:navigationBarColor">#0E3E31</item>\n        <item name="android:windowBackground">#F5F7F9</item>\n    </style>\n</resources>\n' },
     { path: root + "src/main/java/" + pkg.replace(/\./g, "/") + "/MainActivity.java", content: java },
     { path: root + "spec.json", content: JSON.stringify(spec, null, 2) + "\n" },
   ];
+  if (hasLogo) {
+    files.push({ path: root + "src/main/res/drawable-nodpi/logo.jpg", content: bytesB64(logo), b64: true });
+  }
+  return files;
 }
 
 async function appSpec(env, text) {
@@ -793,11 +963,21 @@ async function buildApp(env, chatId, rec) {
   const branch = "bot/" + slug;
   const made = await appsBranch(env, branch);
   if (!made) { await say(env, chatId, "مقدرتش أجهز الفرع في مستودع التطبيقات. جرب تاني بعد شوية."); return; }
-  const files = appFiles(slug, spec);
+  let logo = null;
+  try {
+    const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
+    const asked = await englishPrompt(env, model.id, "رمز بسيط لتطبيق اسمه " + String(spec.name || "") + " ووظيفته " + String(spec.title || "") + " " + String(spec.body || ""));
+    const prompt = "flat app icon, one simple centered geometric symbol, solid dark green background, no text, no letters, no words, clean edges" + (asked ? ". " + asked : "");
+    logo = await makeImage(env, prompt);
+  } catch (e) {
+    safeLog("app logo failed", String(e));
+    logo = null;
+  }
+  const files = appFiles(slug, spec, logo);
   let wrote = 0;
   for (const f of files) {
     let done = false;
-    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60)); } catch (e) { safeLog("app put failed", f.path, String(e)); }
+    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60), !!f.b64); } catch (e) { safeLog("app put failed", f.path, String(e)); }
     if (done) wrote++;
   }
   if (!wrote) { await say(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية."); return; }
