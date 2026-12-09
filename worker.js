@@ -1005,6 +1005,7 @@ const FILE_GONE = "الملف ده انتهت صلاحيته. ابعته تان�
 const FILE_EDIT_BIG = "الملف ده كبير على التعديل. أقدر أعدل ملفات لحد ٣٠ ألف حرف.";
 const FILE_EDIT_MAX = 30000;
 const FILE_ASK = "عايز تغيّر فيه إيه؟ اكتبلي التغيير وأنا أوريك اللي هيتغير قبل ما أعمله. لو مش عايز حاجة اكتب /cancel.";
+const FILE_WAIT = "ثانية واحدة، بجهز التعديل.";
 
 const FILE_SYSTEM = `انت بتعدل ملف كود بيبعتهولك صاحبه. هتقرا الملف وكلامه عن التغيير اللي عايزه.
 ترد بالصيغة دي بالظبط ومن غير أي كلام تاني:
@@ -1072,6 +1073,7 @@ async function startFileEdit(env, chatId, id, ask) {
   let rec = null;
   try { rec = await env.STATE.get("pf:" + id, "json"); } catch (e) {}
   if (!rec || !rec.content) { await say(env, chatId, FILE_GONE); return; }
+  await say(env, chatId, FILE_WAIT);
   const code = (await getChatPref(env)) || CHAT_DEFAULT;
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let out = "";
@@ -2393,7 +2395,6 @@ async function onUpdate(env, ctx, update) {
     try { curId = await env.STATE.get("pfcur:" + chatId); } catch (e) {}
     if (curId) {
       ctx.waitUntil((async () => {
-        await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
         await startFileEdit(env, chatId, curId, raw);
       })());
       return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-edit": "1" } });
