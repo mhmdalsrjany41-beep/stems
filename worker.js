@@ -1187,7 +1187,38 @@ async function appCode(env, slug, plan, prior, reason) {
   const have = new Set(clean.map((f) => f.path));
   for (const b of base) if (!have.has(b.path)) clean.push(b);
   if (!appHasMain(slug, clean)) return null;
-  return clean;
+  return appFixGradle(slug, clean);
+}
+
+// the model's own gradle files do not build: keep its java and manifest, but pin the
+// two gradle files we know build, and drop an icon that points at an android system drawable
+function appFixGradle(slug, files) {
+  const root = "apps/" + slug + "/";
+  const gradlePath = root + "build.gradle";
+  const old = files.find((f) => f.path === gradlePath);
+  let pkg = "";
+  if (old) {
+    const m = /namespace\s+['"]([^'"]+)['"]/.exec(String(old.content)) || /applicationId\s+['"]([^'"]+)['"]/.exec(String(old.content));
+    if (m) pkg = m[1];
+  }
+  if (!pkg) {
+    const jf = files.find((f) => /\/src\/main\/java\/.+\/MainActivity\.java$/.test(f.path));
+    if (jf) pkg = jf.path.slice((root + "src/main/java/").length).replace(/\/MainActivity\.java$/, "").split("/").filter(Boolean).join(".");
+  }
+  pkg = String(pkg || ("stems." + String(slug).replace(/[^a-z0-9]/g, ""))).replace(/[^A-Za-z0-9_.]/g, "");
+  const out = [];
+  for (const f of files) {
+    if (f.path === gradlePath || f.path === root + "settings.gradle") continue;
+    if (f.path === root + "src/main/AndroidManifest.xml") {
+      out.push({ path: f.path, content: String(f.content).replace(/\s+android:(?:round)?icon="@android:[^"]*"/gi, "") });
+      continue;
+    }
+    out.push(f);
+  }
+  for (const b of appBaseFiles(slug, null)) {
+    out.push({ path: b.path, content: b.content.replace(/namespace '[^']*'/, "namespace '" + pkg + "'").replace(/applicationId '[^']*'/, "applicationId '" + pkg + "'") });
+  }
+  return out;
 }
 
 async function appSpec(env, text) {
