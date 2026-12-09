@@ -106,6 +106,10 @@ TOOL: file رابط ملف عشان تبعته للمستخدم
 لو الرسالة فيها رابط تيك توك، البوت بينزّل المقطع ويبعته لوحده من غيرك، فمتقولش إنك نزلته ولا إنك مش قادر.
 لو الطلب تحميل مقطع من يوتيوب أو سبوتيفاي أو ساوند كلاود أو تيك توك أو فيسبوك أو انستجرام، التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر على النت لو عنده رابط الملف نفسه، ومتلفش وتدور على طريقة تانية.
 
+والبوت فيه باني تطبيقات أندرويد. لو طلب منك تطبيق أو حاجة تتحط في التطبيق اللي بيعمله، متقولش إنك مش قادر تبني تطبيق ولا إنك مش بتعدل على مستودعات: اكتب أول حاجة في ردك سطر واحد بس بالشكل ده وبالعربي:
+APP: وصف كامل للتطبيق المطلوب، فيه الاسم وإيه اللي يعمله وكل المميزات اللي قالها من أول الكلام
+ومتكتبش أي حاجة تانية في نفس الرد، البوت هو اللي يجهز الوصف ويعرضه عليه ويبني بعد موافقته.
+
 وعندك كمان المستودع بتاعه على جيتهب، تقدر تقرأ الكود وتجهز تعديلات، بس مش بتكتب حاجة من غير موافقته:
 TOOL: repo
 TOOL: read مسار الملف
@@ -616,7 +620,22 @@ const APP_START = "ثانية واحدة، هجهز وصف التطبيق وأو
 const APP_BAD = "مقدرتش أفهم التطبيق من كلامك. اكتبلي اسم التطبيق وإيه اللي يعمله في سطرين وأنا أجهزه.";
 const APP_GO = "بدأت أبني التطبيق. البناء بياخد من خمس لد عشر دقايق وهبعتلك الملف أول ما يخلص.";
 const APP_UP_FAIL = "التطبيق مافشلش يتبني. ";
-const APP_ASK = /(?:اعمل|إعمل|اعملي|عايز|عاوز|ابني|ابنلي|اصنع|سوي)\s+(?:لي\s+)?(?:تطبيق|ابليكيشن|أبليكيشن|ابلكيشن|أبلكيشن|app)/i;
+// his app requests arrive by voice, in pieces, with harakat and ASR noise,
+// so the check runs on a normalized copy of the text
+const AR_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u0640]/g;
+function normAr(s) {
+  return String(s || "").replace(AR_MARKS, "").replace(/[أإآٱ]/g, "ا").replace(/ى/g, "ي").replace(/\s+/g, " ").trim();
+}
+const APP_WORD = /(تطبيق|ابليكيشن|ابلكيشن|اندرويد|apk)/;
+const APP_VERB = /(ابن|اعمل|اصنع|سوي|جهز|صمم|برمج|عايز|عاوز|محتاج|فكره|خلص|كمل|ضيف|اضف|زود)/;
+const APP_NO = /(مش شغال|مش بيفتح|مش بيعمل|مش بيشتغل|باگ|باج|غلط|خطا|مشكله|بيفصل|بيقفل|ازاي|ليه)/;
+function wantsApp(t) {
+  const s = normAr(t);
+  if (!s || s.length > 900) return false;
+  if (!APP_WORD.test(s)) return false;
+  if (APP_NO.test(s)) return false;
+  return APP_VERB.test(s);
+}
 
 const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لوصف تطبيق أندرويد بسيط.
 ترد بسطر JSON واحد بس، من غير أي كلام تاني ومن غير علامات كود.
@@ -1192,6 +1211,11 @@ async function chatReply(env, chatId, text) {
   } catch (e) {
     safeLog("chat history read failed", String(e));
   }
+  // a key he pasted must never sit in the history or reach the model
+  history = history.map(function (m) {
+    const c = String((m && m.content) || "");
+    return { role: (m && m.role) || "user", content: isGemKey(c.trim()) ? "[key]" : c };
+  });
   let memExtra = "";
   try {
     const facts = (await env.STATE.get("facts:" + chatId, "json")) || [];
@@ -1376,6 +1400,20 @@ async function chatReply(env, chatId, text) {
   answer = stripTool(answer);
   if (!answer) {
     await say(env, chatId, CHAT_DOWN);
+    return;
+  }
+
+  // the model can spot an app request the word check misses (a follow-up line,
+  // or a description spread over several messages): it answers with APP: and the
+  // builder takes over from there
+  const appAsk = /^[ \t]*APP[ \t]*:[ \t]*([\s\S]+)$/i.exec(answer);
+  if (appAsk) {
+    try {
+      await startApp(env, chatId, appAsk[1].trim().slice(0, 1200));
+    } catch (e) {
+      safeLog("app start failed", String(e));
+      await say(env, chatId, APP_BAD);
+    }
     return;
   }
 
@@ -2329,6 +2367,9 @@ async function onUpdate(env, ctx, update) {
   // ---- he is sending the Gemini key: take it, delete his message, never echo it
   let gemask = null;
   try { gemask = await env.STATE.get("gemask:" + chatId); } catch (e) {}
+  // he sometimes pastes the key without being asked: a message that is only a key
+  // shape is taken the same way, so it never reaches the model or the history
+  if (!gemask && msg.text && !String(msg.text).trim().startsWith("/") && isGemKey(String(msg.text).trim())) gemask = "1";
   if (gemask && text && !text.startsWith("/")) {
     const rawKey = String(msg.text || "").trim();
     ctx.waitUntil((async () => {
@@ -2375,6 +2416,7 @@ async function onUpdate(env, ctx, update) {
       let curId = null;
       try { curId = await env.STATE.get("pfcur:" + chatId); } catch (e) {}
       if (curId) { await startFileEdit(env, chatId, curId, heard); return; }
+      if (wantsApp(heard)) { await startApp(env, chatId, heard); return; }
       await chatReply(env, chatId, heard);
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-voice": "1" } });
@@ -2417,7 +2459,7 @@ async function onUpdate(env, ctx, update) {
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-clip": "1" } });
   }
-  if (!audio && raw && APP_ASK.test(raw)) {
+  if (!audio && raw && wantsApp(raw)) {
     ctx.waitUntil((async () => {
       try { await startApp(env, chatId, raw); } catch (e) { safeLog("app start failed", String(e)); await say(env, chatId, APP_BAD); }
     })());
