@@ -225,6 +225,17 @@ async function gemChat(env, model, messages, maxTokens) {
   }
 }
 
+// one entry point for a model that may live on Workers AI or on Gemini
+async function aiChat(env, model, opts) {
+  const o = opts || {};
+  if (model && String(model.id).startsWith("gem:")) {
+    const msgs = o.messages || [];
+    const text = await gemChat(env, String(model.id).slice(4), msgs, o.max_tokens || 2048);
+    return text ? { response: text } : null;
+  }
+  return aiRun(env, model && model.id, opts);
+}
+
 async function runChat(env, modelId, history, text, maxTokens, notes, extra) {
   const sys = extra ? CHAT_SYSTEM + "\n\n" + extra : CHAT_SYSTEM;
   const messages = [{ role: "system", content: sys }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 6000) }];
@@ -661,13 +672,14 @@ function normAr(s) {
 }
 const APP_WORD = /(تطبيق|ابليكيشن|ابلكيشن|اندرويد|apk)/;
 const APP_VERB = /(ابن|اعمل|اصنع|سوي|جهز|صمم|برمج|عايز|عاوز|محتاج|فكره|خلص|كمل|ضيف|اضف|زود)/;
+const APP_DESC = /(اسم التطبيق|التطبيق اسمه|شغل التطبيق|شغلته|وظيفته|فكرته|هيعمل)/;
 const APP_NO = /(مش شغال|مش بيفتح|مش بيعمل|مش بيشتغل|باگ|باج|غلط|خطا|مشكله|بيفصل|بيقفل|ازاي|ليه)/;
 function wantsApp(t) {
   const s = normAr(t);
-  if (!s || s.length > 900) return false;
+  if (!s || s.length > 4000) return false;
   if (!APP_WORD.test(s)) return false;
   if (APP_NO.test(s)) return false;
-  return APP_VERB.test(s);
+  return APP_VERB.test(s) || APP_DESC.test(s);
 }
 
 const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لخطة تطبيق اندرويد حقيقي.
@@ -1157,7 +1169,7 @@ async function appCode(env, slug, plan, prior, reason) {
   if (!files) {
     const model = CHAT_MODELS.find((x) => x.code === "c") || CHAT_MODELS[0];
     try {
-      const r = await aiRun(env, model.id, {
+      const r = await aiChat(env, model, {
         messages: [{ role: "system", content: APP_CODE_SYSTEM }, { role: "user", content: user.slice(0, 12000) }],
         max_tokens: 8192,
         temperature: 0.3,
@@ -1182,7 +1194,7 @@ async function appSpec(env, text) {
   const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await aiRun(env, model.id, {
+    const r = await aiChat(env, model, {
       messages: [{ role: "system", content: APP_SYSTEM }, { role: "user", content: String(text).slice(0, 1500) }],
       max_tokens: 700,
       temperature: 0.3,
@@ -1194,11 +1206,19 @@ async function appSpec(env, text) {
     return null;
   }
   const m = /\{[\s\S]*\}/.exec(out);
-  if (!m) return null;
   let j = null;
-  try { j = JSON.parse(m[0]); } catch (e) { return null; }
+  if (m) { try { j = JSON.parse(m[0]); } catch (e) { j = null; } }
+  if (!j) {
+    const raw = String(text || "").replace(/\s+/g, " ").trim();
+    if (!raw) return null;
+    return { name: raw.split(" ").slice(0, 4).join(" ").slice(0, 40) || "تطبيق", summary: raw.slice(0, 300), features: [], request: raw.slice(0, 900), guessed: true };
+  }
   const name = String(j.name || "").trim().slice(0, 60);
-  if (!name) return null;
+  if (!name) {
+    const raw = String(text || "").replace(/\s+/g, " ").trim();
+    if (!raw) return null;
+    return { name: raw.split(" ").slice(0, 4).join(" ").slice(0, 40) || "تطبيق", summary: raw.slice(0, 300), features: [], request: raw.slice(0, 900), guessed: true };
+  }
   const features = Array.isArray(j.features) ? j.features.map((x) => String(x).trim().slice(0, 160)).filter(Boolean).slice(0, 6) : [];
   return { name, summary: String(j.summary || "").trim().slice(0, 400), features, request: String(text || "").slice(0, 900) };
 }
@@ -1207,7 +1227,7 @@ async function appFailLine(env, reason) {
   if (!reason) return "اللوج مش واضح. جرب تاني أو غير الطلب شوية.";
   const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
   try {
-    const r = await aiRun(env, model.id, {
+    const r = await aiChat(env, model, {
       messages: [
         { role: "system", content: "انت تترجم سبب فشل بناء تطبيق أندرويد لسطر عربي واحد بسيط لصاحب التطبيق. سطر واحد بس، من غير أكواد ولا مسارات ولا رموز ولا إيموجي. لو السبب مش واضح قول إن البناء فشل ومش عارف السبب بالظبط." },
         { role: "user", content: String(reason).slice(0, 400) },
@@ -1239,6 +1259,7 @@ async function startApp(env, chatId, text) {
   const lines = ["التطبيق: " + spec.name];
   if (spec.summary) lines.push("بيعمل ايه: " + spec.summary);
   if (spec.features && spec.features.length) lines.push("المميزات:" + String.fromCharCode(10) + "- " + spec.features.join(String.fromCharCode(10) + "- "));
+  if (spec.guessed) lines.push("فهمت طلبك كده من كلامك. لو فيه تفصيل ناقص اكتبهولي، ولو تمام اضغط ينفّذ.");
   lines.push("هبنيه تطبيق اندرويد كامل يشتغل على الموبايل. لو موافق اضغط ينفّذ.");
   await say(env, chatId, lines.join("\n").slice(0, 3900), {
     inline_keyboard: [[{ text: "ينفّذ", callback_data: "ap:yes:" + id }, { text: "ألغِ", callback_data: "ap:no:" + id }]],
@@ -1362,7 +1383,7 @@ async function startFileEdit(env, chatId, id, ask) {
   const model = CHAT_MODELS.find((x) => x.code === code) || CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await aiRun(env, model.id, {
+    const r = await aiChat(env, model, {
       messages: [
         { role: "system", content: FILE_SYSTEM },
         { role: "user", content: "الملف اسمه " + String(rec.name || "file") + ":\n" + String(rec.content).slice(0, 30000) + "\n\nالتغيير المطلوب: " + String(ask || "").slice(0, 800) },
@@ -2269,7 +2290,7 @@ async function refreshMemory(env, chatId, history) {
   const model = CHAT_MODELS[0];
   let out = "";
   try {
-    const r = await aiRun(env, model.id, { messages: [{ role: "user", content: ask.slice(0, 7000) }], max_tokens: 700, temperature: 0.3 });
+    const r = await aiChat(env, model, { messages: [{ role: "user", content: ask.slice(0, 7000) }], max_tokens: 700, temperature: 0.3 });
     out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
   } catch (e) {
     safeLog("memory model failed", String(e));
