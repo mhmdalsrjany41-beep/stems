@@ -1665,11 +1665,14 @@ function toneLabel(tone) {
   return f ? f.label : "طبيعي";
 }
 
-function toneInstruction(tone) {
+// the style travels as a speech_metadata annotation, never as words in the text:
+// Gemini 3.8 TTS reads the text field out loud as a verbatim transcript.
+function toneStyle(tone) {
   const t = String(tone || "");
   if (!t || t === "n") return "";
-  if (t.indexOf("x:") === 0) return "اقرا النص ده بنبرة " + t.slice(2) + ":";
-  return "اقرا النص ده بنبرة " + toneLabel(t) + ":";
+  if (t.indexOf("x:") === 0) return String(t.slice(2)).replace(/\s+/g, " ").trim().slice(0, 120);
+  const m = { h: "calm and relaxed", e: "cheerful and excited", s: "sad and subdued", g: "angry and stern", w: "warm and friendly", f: "formal and precise", wh: "whispering softly" };
+  return m[t] || "";
 }
 
 function toneKeyboard() {
@@ -1738,10 +1741,11 @@ async function gemVoicesPage(env, chatId, page) {
 async function geminiTts(env, text, voice, tone) {
   const key = await gemKey(env);
   if (!key) return { err: "nokey" };
-  const style = toneInstruction(tone);
-  const spoken = style ? style + "\n" + String(text) : String(text);
+  const style = toneStyle(tone);
+  const p1 = { text: String(text).slice(0, 2000) };
+  if (style) p1.speechMetadata = { style: style };
   const body = {
-    contents: [{ parts: [{ text: spoken.slice(0, 2000) }] }],
+    contents: [{ parts: [p1] }],
     generationConfig: {
       responseModalities: ["AUDIO"],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
@@ -1759,6 +1763,24 @@ async function geminiTts(env, text, voice, tone) {
     return { err: "net" };
   }
   if (r.status === 429) return { err: "quota" };
+  if (!r.ok && style) {
+    // this endpoint may refuse the style annotation: send the plain transcript instead
+    let st = "";
+    try { st = await r.text(); } catch (e) {}
+    safeLog("gemini style refused", r.status, scrubKey(st));
+    delete p1.speechMetadata;
+    try {
+      r = await fetchRetry("https://generativelanguage.googleapis.com/v1beta/models/" + GEM_MODEL + ":generateContent", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify(body),
+      }, "gemini tts plain");
+    } catch (e) {
+      safeLog("gemini fetch failed", scrubKey(e && e.message));
+      return { err: "net" };
+    }
+    if (r.status === 429) return { err: "quota" };
+  }
   if (!r.ok) {
     let t = "";
     try { t = await r.text(); } catch (e) {}
