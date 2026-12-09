@@ -79,8 +79,12 @@ const CHAT_MODELS = [
   { code: "l", id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B", label: "Llama 4 Scout 17B رد ثانيتين" },
   { code: "t", id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Llama 3.3 70B", label: "Llama 3.3 70B رد ثانيتين" },
   { code: "c", cat: "p", id: "@cf/qwen/qwen2.5-coder-32b-instruct", name: "Qwen2.5 Coder 32B", label: "Qwen2.5 Coder 32B بيكتب كود، رد ١٢ ثانية" },
+  { code: "gm", prov: "gem", cat: "a", id: "gem:gemini-2.5-flash", name: "Gemini 2.5 Flash", label: "Gemini 2.5 Flash أكبر موديل مجاني" },
+  { code: "gn", prov: "gem", cat: "a", id: "gem:gemini-3.8-flash", name: "Gemini 3.8 Flash", label: "Gemini 3.8 Flash أحدث موديل مجاني" },
+  { code: "gc", prov: "gem", cat: "p", id: "gem:gemini-2.5-flash", name: "Gemini 2.5 Flash", label: "Gemini 2.5 Flash للبرمجة" },
+  { code: "gk", prov: "gem", cat: "p", id: "gem:gemini-3.8-flash", name: "Gemini 3.8 Flash", label: "Gemini 3.8 Flash للبرمجة" },
 ];
-const CHAT_DEFAULT = "g";
+const CHAT_DEFAULT = "gm";
 const CHAT_TURNS = 12;
 const CHAT_LIMITS = [8192, 4096, 2048];
 const CHAT_SYSTEM = `انت اللي بترد على الرسايل جوه بوت تليجرام. بترد بالعربي المصري البسيط، بكلام هادي، من غير إيموجي ولا رموز ولا ماركداون ولا قوايم ولا عناوين.
@@ -193,10 +197,39 @@ function cleanAnswer(t) {
     .slice(0, 20000);
 }
 
+async function gemChat(env, model, messages, maxTokens) {
+  const key = await gemKey(env);
+  if (!key) return "";
+  const sys = messages.filter((m) => m.role === "system").map((m) => String(m.content)).join("\n\n").slice(0, 14000);
+  const rest = messages.filter((m) => m.role !== "system").map((m) => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: String(m.content).slice(0, 8000) }],
+  }));
+  try {
+    const r = await fetchRetry("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: sys }] },
+        contents: rest,
+        generationConfig: { temperature: 0.6, maxOutputTokens: maxTokens || 2048 },
+      }),
+    }, "gem chat");
+    if (!r.ok) { safeLog("gem chat http", model, r.status); return ""; }
+    const j = await r.json();
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    return cleanAnswer(parts.map((p) => p.text || "").join(""));
+  } catch (e) {
+    safeLog("gem chat failed", model, scrubKey(String((e && e.message) || e)));
+    return "";
+  }
+}
+
 async function runChat(env, modelId, history, text, maxTokens, notes, extra) {
   const sys = extra ? CHAT_SYSTEM + "\n\n" + extra : CHAT_SYSTEM;
   const messages = [{ role: "system", content: sys }, ...history.slice(-CHAT_TURNS), { role: "user", content: text.slice(0, 6000) }];
   for (const n of notes || []) messages.push({ role: "user", content: String(n).slice(0, 6000) });
+  if (String(modelId).startsWith("gem:")) return gemChat(env, String(modelId).slice(4), messages, maxTokens);
   const out = await aiRun(env, modelId, {
     messages,
     max_tokens: maxTokens || 2048,
@@ -637,11 +670,11 @@ function wantsApp(t) {
   return APP_VERB.test(s);
 }
 
-const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لوصف تطبيق أندرويد بسيط.
-ترد بسطر JSON واحد بس، من غير أي كلام تاني ومن غير علامات كود.
+const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لخطة تطبيق اندرويد حقيقي.
+ترد بسطر JSON واحد بس، من غير اي كلام تاني ومن غير علامات كود.
 الشكل بالظبط:
-{"name":"اسم التطبيق","title":"العنوان اللي يظهر جوه التطبيق","body":"نص الشرح","items":["سطر","سطر"]}
-كل الحقول نص عربي واضح ومختصر. items قايمة اختيارية من صفر لخمس سطور بس. مفيش روابط ولا أكواد ولا رموز.`;
+{"name":"اسم التطبيق","summary":"سطر واحد بيقول التطبيق بيعمل ايه","features":["ميزة اساسية","ميزة تانية"]}
+الاسم قصير وواضح بالعربي. summary جملة واحدة. features من واحد لستة سطور، كل سطر ميزة حقيقية مطلوبة في الكلام، مش وصف عام. لو الكلام فيه تفاصيل زي مواقيت صلاة او تذكير او شاشة قفل اكتبها كميزة صريحة. مفيش روابط ولا اكواد.`;
 
 function appsCtx(env) {
   return { repo: APPS_REPO, token: String(env.STEMS_APPS_TOKEN || "") };
@@ -928,19 +961,236 @@ ${itemsJava}
   return files;
 }
 
+// ---- real app builder (v21): the model writes a complete working Android app in
+// plain Java, the build runs on GitHub, and a failed build is retried with fixes.
+const APP_CODE_MODELS = ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite"];
+
+const APP_CODE_SYSTEM = [
+  "You write complete, working Android apps in plain Java for an offline build machine.",
+  "Rules you never break:",
+  "1. Java only. No Kotlin. No androidx. No external libraries. Only android.* framework APIs and the Java standard library.",
+  "2. compileSdk 34, minSdk 24, targetSdk 34, Java 17, Android Gradle Plugin 8.5.2, repositories google() and mavenCentral().",
+  "3. The app must actually work: implement every feature the user asked for, keep state in SharedPreferences, and use AlarmManager plus Notification for reminders. No placeholder screens, no TODO, no coming soon, no lorem text.",
+  "4. Arabic user interface, android:supportsRtl=true, RTL layout direction, touch targets at least 48dp, and a contentDescription on every clickable view so TalkBack reads it out.",
+  "5. Build the UI in Java with android.widget views. XML layouts are allowed but not required.",
+  "6. Guard every API newer than 24 with Build.VERSION.SDK_INT checks, and ask for runtime permissions you declare.",
+  "Answer with one JSON object and nothing else, with no code fences:",
+  '{"files":[{"path":"apps/SLUG/build.gradle","content":"..."}]}',
+  "Every path starts with apps/SLUG/ where SLUG is the folder you are given. Always include build.gradle, settings.gradle, src/main/AndroidManifest.xml and src/main/java/PACKAGE/MainActivity.java. Keep the whole app under 700 lines."
+].join("\n");
+
+const APP_CODE_EXAMPLE = [
+  "package stems.demo;",
+  "",
+  "import android.app.Activity;",
+  "import android.content.SharedPreferences;",
+  "import android.graphics.Color;",
+  "import android.graphics.drawable.GradientDrawable;",
+  "import android.os.Bundle;",
+  "import android.util.TypedValue;",
+  "import android.view.View;",
+  "import android.view.ViewGroup;",
+  "import android.widget.LinearLayout;",
+  "import android.widget.ScrollView;",
+  "import android.widget.TextView;",
+  "",
+  "public class MainActivity extends Activity {",
+  "",
+  "    private float d;",
+  "    private SharedPreferences prefs;",
+  "    private TextView count;",
+  "    private int taps;",
+  "",
+  "    @Override",
+  "    protected void onCreate(Bundle saved) {",
+  "        super.onCreate(saved);",
+  "        d = getResources().getDisplayMetrics().density;",
+  "        prefs = getSharedPreferences(\"app\", MODE_PRIVATE);",
+  "        taps = prefs.getInt(\"taps\", 0);",
+  "        ScrollView sc = new ScrollView(this);",
+  "        sc.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);",
+  "        LinearLayout root = new LinearLayout(this);",
+  "        root.setOrientation(LinearLayout.VERTICAL);",
+  "        root.setPadding(dp(18), dp(22), dp(18), dp(22));",
+  "        sc.addView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));",
+  "        setContentView(sc);",
+  "        count = new TextView(this);",
+  "        count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);",
+  "        count.setTextColor(Color.rgb(22, 28, 36));",
+  "        count.setText(\"العدد: \" + taps);",
+  "        count.setContentDescription(\"العدد الحالي \" + taps);",
+  "        root.addView(count);",
+  "        TextView btn = new TextView(this);",
+  "        btn.setText(\"زود واحد\");",
+  "        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);",
+  "        btn.setTextColor(Color.WHITE);",
+  "        btn.setPadding(dp(20), dp(14), dp(20), dp(14));",
+  "        btn.setMinHeight(dp(48));",
+  "        GradientDrawable bg = new GradientDrawable();",
+  "        bg.setColor(Color.rgb(24, 96, 76));",
+  "        bg.setCornerRadius(dp(16));",
+  "        btn.setBackground(bg);",
+  "        btn.setContentDescription(\"زود العدد واحد\");",
+  "        btn.setOnClickListener(new View.OnClickListener() {",
+  "            @Override",
+  "            public void onClick(View v) {",
+  "                taps++;",
+  "                prefs.edit().putInt(\"taps\", taps).apply();",
+  "                count.setText(\"العدد: \" + taps);",
+  "                count.setContentDescription(\"العدد الحالي \" + taps);",
+  "            }",
+  "        });",
+  "        root.addView(btn);",
+  "    }",
+  "",
+  "    private int dp(int v) {",
+  "        return (int) (v * d);",
+  "    }",
+  "}"
+].join("\n");
+
+function appSlugPath(slug, p) {
+  return String(p || "").replace(/^\/+/, "").replace(/\\/g, "/");
+}
+
+async function gemText(env, system, user, maxTokens) {
+  const key = await gemKey(env);
+  if (!key) return null;
+  for (const m of APP_CODE_MODELS) {
+    try {
+      const r = await fetchRetry("https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent?key=" + encodeURIComponent(key), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: { temperature: 0.35, maxOutputTokens: maxTokens || 8192 },
+        }),
+      }, "gem text");
+      if (!r.ok) { safeLog("gem text http", m, r.status); continue; }
+      const j = await r.json();
+      const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      const out = parts.map((p) => p.text || "").join("");
+      if (String(out).trim()) return out;
+    } catch (e) {
+      safeLog("gem text failed", m, scrubKey(String((e && e.message) || e)));
+    }
+  }
+  return null;
+}
+
+function filesFromJson(out) {
+  const t = String(out || "");
+  const a = t.indexOf("{");
+  const b = t.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  let j = null;
+  try { j = JSON.parse(t.slice(a, b + 1)); } catch (e) { return null; }
+  const list = Array.isArray(j && j.files) ? j.files : null;
+  if (!list) return null;
+  const out2 = [];
+  for (const f of list) {
+    const p = appSlugPath("", f && f.path);
+    const c = f && f.content;
+    if (!p || typeof c !== "string") continue;
+    out2.push({ path: p, content: c });
+  }
+  return out2.length ? out2 : null;
+}
+
+const APP_ALLOWED = /\.(gradle|xml|java|properties|txt)$/i;
+
+function appClean(slug, files) {
+  const root = "apps/" + slug + "/";
+  const keep = [];
+  let total = 0;
+  for (const f of files || []) {
+    let p = String(f.path || "").replace(/^\.?\//, "");
+    if (!p.startsWith(root)) p = root + p.replace(/^apps\/[^/]+\//, "");
+    if (!p.startsWith(root) || p.indexOf("..") >= 0 || p.length > 180) continue;
+    if (!APP_ALLOWED.test(p)) continue;
+    const c = String(f.content || "");
+    if (!c || c.length > 90000) continue;
+    if (/androidx\.|android\.support\.|import\s+kotlin|kotlinx\./.test(c)) continue;
+    total += c.length;
+    if (total > 200000) break;
+    keep.push({ path: p, content: c });
+  }
+  return keep;
+}
+
+function appHasMain(slug, files) {
+  const root = "apps/" + slug + "/src/main/java/";
+  return (files || []).some((f) => f.path.startsWith(root) && /MainActivity\.java$/.test(f.path));
+}
+
+function appBaseFiles(slug, name) {
+  const pkg = "stems." + String(slug).replace(/[^a-z0-9]/g, "");
+  return [
+    { path: "apps/" + slug + "/settings.gradle", content: "pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\ndependencyResolutionManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\nrootProject.name = \"app\"\n" },
+    { path: "apps/" + slug + "/build.gradle", content: "plugins {\n    id 'com.android.application' version '8.5.2'\n}\n\nandroid {\n    namespace '" + pkg + "'\n    compileSdk 34\n\n    defaultConfig {\n        applicationId '" + pkg + "'\n        minSdk 24\n        targetSdk 34\n        versionCode 1\n        versionName '1.0'\n    }\n\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n}\n" },
+  ];
+}
+
+function appPlanText(plan) {
+  const p = plan || {};
+  const lines = [];
+  lines.push("App name: " + String(p.name || "تطبيق"));
+  if (p.summary) lines.push("What it does: " + String(p.summary));
+  const feats = Array.isArray(p.features) ? p.features.map((x) => String(x)).filter(Boolean) : [];
+  if (feats.length) lines.push("Features to implement, all of them: " + feats.join(" | "));
+  if (p.request) lines.push("The user's own words: " + String(p.request).slice(0, 900));
+  return lines.join("\n");
+}
+
+async function appCode(env, slug, plan, prior, reason) {
+  const user = [
+    "App folder slug: " + slug,
+    appPlanText(plan),
+    "Write the complete app now, as the JSON object.",
+    prior && prior.length ? "The current files are below. Fix what makes the build fail and return the whole set of files again.\nBUILD ERROR:\n" + String(reason || "").slice(0, 1600) : "",
+    prior && prior.length ? prior.map((f) => "----- " + f.path + "\n" + f.content).join("\n") : "",
+    "Style reference for a screen built in Java, follow this shape:\n" + APP_CODE_EXAMPLE,
+  ].filter(Boolean).join("\n\n");
+  let out = await gemText(env, APP_CODE_SYSTEM, user, 8192);
+  let files = out ? filesFromJson(out) : null;
+  if (!files) {
+    const model = CHAT_MODELS.find((x) => x.code === "c") || CHAT_MODELS[0];
+    try {
+      const r = await aiRun(env, model.id, {
+        messages: [{ role: "system", content: APP_CODE_SYSTEM }, { role: "user", content: user.slice(0, 12000) }],
+        max_tokens: 8192,
+        temperature: 0.3,
+        chat_template_kwargs: { enable_thinking: false },
+      });
+      out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
+      files = filesFromJson(out);
+    } catch (e) {
+      safeLog("app code ai failed", String(e));
+    }
+  }
+  if (!files) return null;
+  let clean = appClean(slug, files);
+  const base = appBaseFiles(slug, plan && plan.name);
+  const have = new Set(clean.map((f) => f.path));
+  for (const b of base) if (!have.has(b.path)) clean.push(b);
+  if (!appHasMain(slug, clean)) return null;
+  return clean;
+}
+
 async function appSpec(env, text) {
   const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
   let out = "";
   try {
     const r = await aiRun(env, model.id, {
-      messages: [{ role: "system", content: APP_SYSTEM }, { role: "user", content: String(text).slice(0, 1200) }],
+      messages: [{ role: "system", content: APP_SYSTEM }, { role: "user", content: String(text).slice(0, 1500) }],
       max_tokens: 700,
       temperature: 0.3,
       chat_template_kwargs: { enable_thinking: false },
     });
     out = String((r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) || "");
   } catch (e) {
-    safeLog("app spec failed", String(e));
+    safeLog("app plan failed", String(e));
     return null;
   }
   const m = /\{[\s\S]*\}/.exec(out);
@@ -949,8 +1199,8 @@ async function appSpec(env, text) {
   try { j = JSON.parse(m[0]); } catch (e) { return null; }
   const name = String(j.name || "").trim().slice(0, 60);
   if (!name) return null;
-  const items = Array.isArray(j.items) ? j.items.map((x) => String(x).trim().slice(0, 200)).filter(Boolean).slice(0, 6) : [];
-  return { name, title: String(j.title || name).trim().slice(0, 120), body: String(j.body || "").trim().slice(0, 1200), items };
+  const features = Array.isArray(j.features) ? j.features.map((x) => String(x).trim().slice(0, 160)).filter(Boolean).slice(0, 6) : [];
+  return { name, summary: String(j.summary || "").trim().slice(0, 400), features, request: String(text || "").slice(0, 900) };
 }
 
 async function appFailLine(env, reason) {
@@ -986,10 +1236,10 @@ async function startApp(env, chatId, text) {
     await say(env, chatId, APP_BAD);
     return;
   }
-  const lines = ["التطبيق: " + spec.name, "العنوان اللي جواه: " + spec.title];
-  if (spec.body) lines.push("الشرح: " + spec.body);
-  if (spec.items.length) lines.push("سطور زيادة: " + spec.items.join(" | "));
-  lines.push("لو موافق اضغط ينفّذ. مش هبني أي حاجة غير لما توافق.");
+  const lines = ["التطبيق: " + spec.name];
+  if (spec.summary) lines.push("بيعمل ايه: " + spec.summary);
+  if (spec.features && spec.features.length) lines.push("المميزات:" + String.fromCharCode(10) + "- " + spec.features.join(String.fromCharCode(10) + "- "));
+  lines.push("هبنيه تطبيق اندرويد كامل يشتغل على الموبايل. لو موافق اضغط ينفّذ.");
   await say(env, chatId, lines.join("\n").slice(0, 3900), {
     inline_keyboard: [[{ text: "ينفّذ", callback_data: "ap:yes:" + id }, { text: "ألغِ", callback_data: "ap:no:" + id }]],
   });
@@ -997,36 +1247,31 @@ async function startApp(env, chatId, text) {
 
 async function buildApp(env, chatId, rec) {
   await say(env, chatId, "ماشي، بجهز التطبيق.");
-  const spec = (rec && rec.spec) || {};
+  const plan = (rec && rec.plan) || {};
   const slug = "app-" + Date.now().toString(36);
   const branch = "bot/" + slug;
   const made = await appsBranch(env, branch);
   if (!made) { await say(env, chatId, "مقدرتش أجهز الفرع في مستودع التطبيقات. جرب تاني بعد شوية."); return; }
-  let logo = null;
-  try {
-    const model = CHAT_MODELS.find((x) => x.code === CHAT_DEFAULT) || CHAT_MODELS[0];
-    const asked = await englishPrompt(env, model.id, "رمز بسيط لتطبيق اسمه " + String(spec.name || "") + " ووظيفته " + String(spec.title || "") + " " + String(spec.body || ""));
-    const prompt = "flat app icon, one simple centered geometric symbol, solid dark green background, no text, no letters, no words, clean edges" + (asked ? ". " + asked : "");
-    logo = await makeImage(env, prompt);
-  } catch (e) {
-    safeLog("app logo failed", String(e));
-    logo = null;
+  let files = null;
+  try { files = await appCode(env, slug, plan, null, null); } catch (e) { safeLog("app code failed", String(e)); }
+  if (!files || !files.length) {
+    safeLog("app code fallback", slug);
+    files = appFiles(slug, { name: plan.name, title: plan.summary || plan.name, body: (plan.features || []).join(String.fromCharCode(10)), items: (plan.features || []).slice(0, 6) }, null);
   }
-  const files = appFiles(slug, spec, logo);
   let wrote = 0;
   for (const f of files) {
     let done = false;
-    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(spec.name || slug).slice(0, 60), !!f.b64); } catch (e) { safeLog("app put failed", f.path, String(e)); }
+    try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(plan.name || slug).slice(0, 60)); } catch (e) { safeLog("app put failed", f.path, String(e)); }
     if (done) wrote++;
   }
   if (!wrote) { await say(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية."); return; }
   let url = "";
   try {
-    url = await appsPR(env, branch, "تطبيق: " + String(spec.name || slug).slice(0, 80), "تطبيق اتبنى من البوت.\n\nالاسم: " + String(spec.name || "") + "\nالعنوان: " + String(spec.title || ""));
+    url = await appsPR(env, branch, "تطبيق: " + String(plan.name || slug).slice(0, 80), "تطبيق اتبنى من البوت.\n\nالاسم: " + String(plan.name || "") + "\n" + String(plan.summary || ""));
   } catch (e) { safeLog("app pr failed", String(e)); }
   const token = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, "");
   try {
-    await env.STATE.put("u:" + token, JSON.stringify({ chat: String(chatId), slug, name: String(spec.name || "") }), { expirationTtl: 7200 });
+    await env.STATE.put("u:" + token, JSON.stringify({ chat: String(chatId), slug, name: String(plan.name || ""), plan, code: files, attempt: 1 }), { expirationTtl: 7200 });
   } catch (e) {
     safeLog("app token failed", String(e));
     await say(env, chatId, "مقدرتش أجهز الطلب. جرب تاني بعد شوية.");
@@ -1242,6 +1487,10 @@ async function chatReply(env, chatId, text) {
     for (const lim of CHAT_LIMITS) {
       try {
         draft = await runWithTyping(env, chatId, () => runChat(env, model.id, history, text, lim, notes, memExtra));
+        if (!draft && String(model.id).startsWith("gem:")) {
+          const fb = CHAT_MODELS.find((x) => x.code === "g") || CHAT_MODELS[0];
+          draft = await runWithTyping(env, chatId, () => runChat(env, fb.id, history, text, lim, notes, memExtra));
+        }
         if (draft) break;
       } catch (e) {
         safeLog("ai failed", model.id, lim, String(e));
@@ -1526,6 +1775,15 @@ async function getChatPref(env) {
   }
 }
 
+async function getCodePref(env) {
+  try {
+    const v = await env.STATE.get("kpref");
+    return CHAT_MODELS.find((x) => x.code === v && (x.cat || "a") === "p") ? v : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function keyboard(prefix, key, marked) {
   return {
     inline_keyboard: MODELS.map((x) => [
@@ -1535,9 +1793,10 @@ function keyboard(prefix, key, marked) {
 }
 
 function chatKeyboard(marked, cat) {
+  const c = cat || "a";
   return {
-    inline_keyboard: CHAT_MODELS.filter((x) => (x.cat || "a") === (cat || "a")).map((x) => [
-      { text: x.label + (x.code === marked ? " الافتراضي" : ""), callback_data: "a:" + x.code },
+    inline_keyboard: CHAT_MODELS.filter((x) => (x.cat || "a") === c).map((x) => [
+      { text: x.label + (x.code === marked ? " الافتراضي" : ""), callback_data: (c === "p" ? "k:" : "a:") + x.code },
     ]),
   };
 }
@@ -1550,7 +1809,7 @@ function catKeyboard() {
 
 async function catMenu(env, code) {
   if (code === "a" || code === "p") {
-    const pref = (await getChatPref(env)) || CHAT_DEFAULT;
+    const pref = code === "p" ? ((await getCodePref(env)) || "gc") : ((await getChatPref(env)) || CHAT_DEFAULT);
     return { text: code === "p" ? PICK_CODE : PICK_AI, markup: chatKeyboard(pref, code) };
   }
   const pref = (await getPref(env)) || DEFAULT;
@@ -2098,6 +2357,7 @@ async function onUpdate(env, ctx, update) {
     const s = /^s:([fmqswdekxb])$/.exec(data);
     const c = /^c:([sap])$/.exec(data);
     const a = /^a:([a-z0-9]{1,6})$/.exec(data);
+    const k = /^k:([a-z0-9]{1,6})$/.exec(data);
     const p2 = /^p:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const ap = /^ap:(yes|no):([0-9a-f]{8,16})$/.exec(data);
     const pf = /^pf:(yes|no):([0-9a-f]{8,16})$/.exec(data);
@@ -2124,6 +2384,13 @@ async function onUpdate(env, ctx, update) {
         if (!model) return;
         await env.STATE.put("cpref", a[1]);
         await say(env, chatId, SAVED_AI + model.name + " من دلوقتي.");
+        return;
+      }
+      if (k) {
+        const model = CHAT_MODELS.find((x) => x.code === k[1] && (x.cat || "a") === "p");
+        if (!model) return;
+        await env.STATE.put("kpref", k[1]);
+        await say(env, chatId, "تمام، هبني التطبيقات بـ " + model.name + " من دلوقتي.");
         return;
       }
       if (p2) {
@@ -2531,17 +2798,39 @@ export default {
       let rec = null;
       if (tok) { try { rec = await env.STATE.get("u:" + tok, "json"); } catch (e) {} }
       if (!rec || !rec.chat) return new Response("no", { status: 403 });
-      try { await env.STATE.delete("u:" + tok); } catch (e) {}
       const ct = String(request.headers.get("content-type") || "").toLowerCase();
       if (ct.indexOf("application/json") >= 0) {
         let reason = "";
         try {
           const j = await request.json();
-          reason = String((j && j.reason) || "").replace(/\s+/g, " ").trim().slice(0, 220);
+          reason = String((j && j.reason) || "").replace(/\s+/g, " ").trim().slice(0, 1600);
         } catch (e) {}
+        const attempt = Number(rec.attempt || 1);
+        if (rec.plan && rec.code && attempt < 3) {
+          let fixed = null;
+          try { fixed = await appCode(env, rec.slug, rec.plan, rec.code, reason); } catch (e) { safeLog("app fix failed", String(e)); }
+          if (fixed && fixed.length) {
+            let wrote = 0;
+            for (const f of fixed) {
+              let done = false;
+              try { done = await appsPut(env, "bot/" + rec.slug, f.path, f.content, "fix: " + reason.slice(0, 60)); } catch (e) { safeLog("app fix put failed", f.path, String(e)); }
+              if (done) wrote++;
+            }
+            if (wrote) {
+              try { await env.STATE.put("u:" + tok, JSON.stringify({ chat: rec.chat, slug: rec.slug, name: rec.name, plan: rec.plan, code: fixed, attempt: attempt + 1 }), { expirationTtl: 7200 }); } catch (e) {}
+              const again = await appsDispatch(env, "bot/" + rec.slug, { slug: rec.slug, token: tok, hook: WORKER_ORIGIN });
+              if (again) {
+                await say(env, rec.chat, "البناء طلع فيه خطأ، صلحته وبعيد البناء تاني. هستناك.");
+                return new Response("ok", { status: 200 });
+              }
+            }
+          }
+        }
+        try { await env.STATE.delete("u:" + tok); } catch (e) {}
         await say(env, rec.chat, APP_UP_FAIL + (await appFailLine(env, reason)));
         return new Response("ok", { status: 200 });
       }
+      try { await env.STATE.delete("u:" + tok); } catch (e) {}
       let buf = null;
       try { buf = await request.arrayBuffer(); } catch (e) {}
       if (!buf || !buf.byteLength) {
