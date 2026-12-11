@@ -682,6 +682,30 @@ function wantsApp(t) {
   return APP_VERB.test(s) || APP_DESC.test(s);
 }
 
+// his app requests come in pieces and by voice: a follow-up line often has no
+// word that says "app", and the chat model sometimes answers "I can't build an
+// app" instead of handing it over. both cases end here, on the builder.
+const APP_REFUSE = /(مش قادر|مش هقدر|مش ممكن|مش بتاع|البيئه دي|البيئة دي|مش مخصص)/;
+const APP_CONT = /^(و|وكمان|وكذلك|وبعدين|ويكون|وعايز|وعاوز|كمان|زود|ضيف|برضه|كذلك)/;
+function appLastKey(chatId) { return "applast:" + chatId; }
+async function appLastPut(env, chatId, t) {
+  try { await env.STATE.put(appLastKey(chatId), String(t || "").slice(0, 3000), { expirationTtl: 3600 }); } catch (e) { safeLog("app last put failed", String(e)); }
+}
+async function appLastGet(env, chatId) {
+  try { return await env.STATE.get(appLastKey(chatId)); } catch (e) { return null; }
+}
+async function appTakeOver(env, chatId, text) {
+  const prev = await appLastGet(env, chatId);
+  const now = String(text || "").trim();
+  const head = normAr(prev || "").slice(0, 20);
+  const merged = (prev && head && !normAr(now).includes(head)) ? (prev + " " + now) : now;
+  await startApp(env, chatId, merged.slice(0, 3000));
+}
+async function appFail(env, chatId, msg, why) {
+  try { await env.STATE.put("apperr:" + chatId, JSON.stringify({ why: String(why || ""), msg: String(msg || ""), at: Date.now() }), { expirationTtl: 604800 }); } catch (e) {}
+  await say(env, chatId, msg);
+}
+
 const APP_SYSTEM = `انت تحول كلام صاحب التطبيق لخطة تطبيق اندرويد حقيقي.
 ترد بسطر JSON واحد بس، من غير اي كلام تاني ومن غير علامات كود.
 الشكل بالظبط:
@@ -1276,6 +1300,7 @@ async function appFailLine(env, reason) {
 }
 
 async function startApp(env, chatId, text) {
+  await appLastPut(env, chatId, text);
   await say(env, chatId, APP_START);
   const spec = await appSpec(env, text);
   if (!spec) { await say(env, chatId, APP_BAD); return; }
@@ -1303,7 +1328,7 @@ async function buildApp(env, chatId, rec) {
   const slug = "app-" + Date.now().toString(36);
   const branch = "bot/" + slug;
   const made = await appsBranch(env, branch);
-  if (!made) { await say(env, chatId, "مقدرتش أجهز الفرع في مستودع التطبيقات. جرب تاني بعد شوية."); return; }
+  if (!made) { await appFail(env, chatId, "مقدرتش أجهز الفرع في مستودع التطبيقات. جرب تاني بعد شوية.", "branch"); return; }
   let files = null;
   try { files = await appCode(env, slug, plan, null, null); } catch (e) { safeLog("app code failed", String(e)); }
   if (!files || !files.length) {
@@ -1316,7 +1341,7 @@ async function buildApp(env, chatId, rec) {
     try { done = await appsPut(env, branch, f.path, f.content, "app: " + String(plan.name || slug).slice(0, 60)); } catch (e) { safeLog("app put failed", f.path, String(e)); }
     if (done) wrote++;
   }
-  if (!wrote) { await say(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية."); return; }
+  if (!wrote) { await appFail(env, chatId, "مقدرتش أكتب ملفات التطبيق في المستودع. جرب تاني بعد شوية.", "write"); return; }
   let url = "";
   try {
     url = await appsPR(env, branch, "تطبيق: " + String(plan.name || slug).slice(0, 80), "تطبيق اتبنى من البوت.\n\nالاسم: " + String(plan.name || "") + "\n" + String(plan.summary || ""));
@@ -1326,11 +1351,11 @@ async function buildApp(env, chatId, rec) {
     await env.STATE.put("u:" + token, JSON.stringify({ chat: String(chatId), slug, name: String(plan.name || ""), plan, code: files, attempt: 1 }), { expirationTtl: 7200 });
   } catch (e) {
     safeLog("app token failed", String(e));
-    await say(env, chatId, "مقدرتش أجهز الطلب. جرب تاني بعد شوية.");
+    await appFail(env, chatId, "مقدرتش أجهز الطلب. جرب تاني بعد شوية.", "token");
     return;
   }
   const fired = await appsDispatch(env, branch, { slug, token, hook: WORKER_ORIGIN });
-  if (!fired) { await say(env, chatId, "التطبيق اتكتب في الفرع بس البناء مابدأش. جرب تاني بعد شوية."); return; }
+  if (!fired) { await appFail(env, chatId, "التطبيق اتكتب في الفرع بس البناء مابدأش. جرب تاني بعد شوية.", "dispatch"); return; }
   await say(env, chatId, APP_GO + (url ? "\n\nالتغيير في الفرع " + branch + " وطلب الدمج مفتوح:\n" + url : ""));
 }
 
@@ -1707,6 +1732,10 @@ async function chatReply(env, chatId, text) {
   // the model can spot an app request the word check misses (a follow-up line,
   // or a description spread over several messages): it answers with APP: and the
   // builder takes over from there
+  if (APP_REFUSE.test(answer) && APP_WORD.test(normAr(answer + " " + text))) {
+    try { await appTakeOver(env, chatId, text); } catch (e) { safeLog("app takeover failed", String(e)); await say(env, chatId, APP_BAD); }
+    return;
+  }
   const appAsk = /^[ \t]*APP[ \t]*:[ \t]*([\s\S]+)$/i.exec(answer);
   if (appAsk) {
     try {
@@ -2783,6 +2812,18 @@ async function onUpdate(env, ctx, update) {
       try { await startApp(env, chatId, raw); } catch (e) { safeLog("app start failed", String(e)); await say(env, chatId, APP_BAD); }
     })());
     return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-app": "1" } });
+  }
+
+  // a short follow-up line while an app request is still open joins that request
+  if (!audio && raw) {
+    let openApp = null;
+    try { openApp = await appLastGet(env, chatId); } catch (e) {}
+    if (openApp && normAr(raw).length <= 300 && APP_CONT.test(normAr(raw))) {
+      ctx.waitUntil((async () => {
+        try { await appTakeOver(env, chatId, raw); } catch (e) { safeLog("app follow failed", String(e)); await say(env, chatId, APP_BAD); }
+      })());
+      return new Response("ok", { status: 200, headers: { "x-stems-ms": String(Date.now() - t0), "x-stems-app": "1" } });
+    }
   }
 
   if (!audio && raw) {
