@@ -13,11 +13,10 @@
 // Vars:    REPO, WORKFLOW, OWNER_CHAT_ID
 // KV:      STATE - pending songs (24 h), the saved separation model (pref), the saved assistant model (cpref)
 
-const START = `أهلاً.
-ابعتلي ملف الأغنية MP3 أو M4A لحد ٢٠ ميجا وأنا أبعتلك المسارات اللي تختارها.
-وتقدر تكلمني في أي وقت وأنا أرد عليك، ولو طلبت مني صورة أعملهالك وأبعتهالك.
+const START = `أهلاً بيك.
+أنا مساعدك على تليجرام. تكلمني في أي وقت وأنا أرد عليك، وتقدر تطلب مني صورة وأنا أعملهالك وأبعتهالك، ولو بعتتلي أغنية أفصلك الصوت عن الموسيقى.
 
-اختار الموديل من القائمة وكل واحد مكتوب جنبه وقته لأغنية ٤ دقايق.
+ابعت الأغنية كملف MP3 أو M4A لحد ٢٠ ميجا، واختار الموديل من القائمة، وكل موديل مكتوب جنبه وقته لأغنية ٤ دقايق.
 
 الأوامر
 /start بدء البوت
@@ -165,7 +164,7 @@ const PLATFORM = /(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|tiktok\.c
 const PLATFORM_WORD = /(يوتيوب|سبوتيفاي|سبوتي فاي|تيك توك|تيكتوك|فيسبوك|فيس بوك|انستجرام|إنستجرام|ساوند كلاود)/;
 const SONG_WORD = /(أغنية|اغنية|أغنيه|اغنيه|موسيقى|موسيقي|تراك)/;
 const SEND_WORD = /(هات|هاتها|ابعت|تبعت|يبعت|بعتلي|نزل|نزّل|حمّل|حمل|جيب|عايز|عاوز)/;
-const CLIP_NOTE = "الطلب ده عن تحميل مقطع أو أغنية من منصة زي يوتيوب أو سبوتيفاي أو تيك توك أو فيسبوك أو انستجرام. التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر لو عنده رابط الملف، ومتلفش وتدور على طريقة تانية. وبعد كده في سطر واحد كمان قوله إنه لو عنده ملف الأغنية نفسه يبعتهولك، وأنت تفصله وتطلع له الصوت من الموسيقى.";
+const CLIP_NOTE = "الطلب ده عن تحميل مقطع أو أغنية من منصة زي يوتيوب أو سبوتيفاي أو تيك توك أو فيسبوك أو انستجرام. التحميل من المواقع دي مش متاح. قول للمستخدم في سطر واحد وبصراحة إنك مش بتقدر تنزّل من المواقع دي، وإنك بتقدر تنزّل أي ملف مباشر لو عنده رابط الملف، ومتلفش وتدور على طريقة تانية. وبعد كده قوله بالحرف: ولو عندك ملف الأغنية نفسه ابعتهولي وأنا أفصلك الصوت عن الموسيقى.";
 
 function normDraft(t) {
   return String(t || "")
@@ -291,9 +290,9 @@ async function sendPhoto(env, chatId, bytes, caption) {
   form.append("chat_id", String(chatId));
   if (caption) form.append("caption", caption);
   form.append("photo", new Blob([bytes], { type: "image/jpeg" }), "image.jpg");
-  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendPhoto`, { method: "POST", body: form });
-  if (!r.ok) safeLog("sendPhoto failed", r.status, await r.text());
-  return r.ok;
+  const res = await tgCore(env, "sendPhoto", form);
+  if (!res.ok) safeLog("sendPhoto failed", res.status, res.desc);
+  return res.ok;
 }
 
 
@@ -650,9 +649,9 @@ async function sendFile(env, chatId, url, name) {
   const fd = new FormData();
   fd.append("chat_id", String(chatId));
   fd.append("document", new Blob([buf], { type: ct.split(";")[0].trim() || "application/octet-stream" }), label);
-  const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
+  const res = await tgCore(env, "sendDocument", fd);
   if (!res.ok) {
-    safeLog("sendDocument failed", res.status, await res.text());
+    safeLog("sendDocument failed", res.status, res.desc);
     return { ok: false, why: "tg", status: res.status };
   }
   return { ok: true, label: label };
@@ -1303,6 +1302,7 @@ async function appFailLine(env, reason) {
 }
 
 async function startApp(env, chatId, text) {
+  if (!(await flagOn(env, "flag:app"))) { await say(env, chatId, FLAG_OFF_APP); return; }
   await appLastPut(env, chatId, text);
   await say(env, chatId, APP_START);
   const spec = await appSpec(env, text);
@@ -1426,10 +1426,8 @@ async function sendDocText(env, chatId, name, content) {
   const fd = new FormData();
   fd.append("chat_id", String(chatId));
   fd.append("document", new Blob([buf], { type: "text/plain; charset=utf-8" }), String(name || "file.txt"));
-  try {
-    const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
-    if (!res.ok) { safeLog("file sendDocument failed", res.status, await res.text()); return false; }
-  } catch (e) { safeLog("file sendDocument threw", String(e)); return false; }
+  const res = await tgCore(env, "sendDocument", fd);
+  if (!res.ok) { safeLog("file sendDocument failed", res.status, res.desc); return false; }
   return true;
 }
 
@@ -1527,7 +1525,193 @@ async function sayLong(env, chatId, text) {
   }
 }
 
+// ---- quick tools: time, calculate, translate, weather. Bounded input, real source, honest failure.
+const QT_CITIES = [
+  ["القاهرة", "Africa/Cairo"], ["الرياض", "Asia/Riyadh"], ["مكة", "Asia/Riyadh"], ["جدة", "Asia/Riyadh"],
+  ["المدينة", "Asia/Riyadh"], ["دبي", "Asia/Dubai"], ["ابوظبي", "Asia/Dubai"], ["الدوحة", "Asia/Qatar"],
+  ["الكويت", "Asia/Kuwait"], ["المنامة", "Asia/Bahrain"], ["مسقط", "Asia/Muscat"], ["عمان", "Asia/Amman"],
+  ["بيروت", "Asia/Beirut"], ["بغداد", "Asia/Baghdad"], ["الخرطوم", "Africa/Khartoum"], ["تونس", "Africa/Tunis"],
+  ["الجزائر", "Africa/Algiers"], ["الرباط", "Africa/Casablanca"], ["اسطنبول", "Europe/Istanbul"],
+  ["لندن", "Europe/London"], ["باريس", "Europe/Paris"], ["برلين", "Europe/Berlin"], ["روما", "Europe/Rome"],
+  ["نيويورك", "America/New_York"], ["واشنطن", "America/New_York"], ["لوس انجلوس", "America/Los_Angeles"]
+];
+
+const QT_FAIL_CALC = "مش قادر أحسب التعبير ده. اكتبه بأرقام وعمليات بسيطة زي 12*8+3.";
+const QT_FAIL_W = "الطقس مش متاح دلوقتي. جرب تاني بعد شوية.";
+
+function qtNorm(s) {
+  return String(s || "").split("أ").join("ا").split("إ").join("ا").split("آ").join("ا").split("ة").join("ه").trim();
+}
+
+function qtCity(t) {
+  const n = qtNorm(t);
+  for (let i = 0; i < QT_CITIES.length; i++) {
+    if (n.indexOf(qtNorm(QT_CITIES[i][0])) > -1) return QT_CITIES[i];
+  }
+  return null;
+}
+
+const QT_DAYS = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const QT_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+const QT_DAYKEY = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function qtArDigits(x) {
+  const d = "٠١٢٣٤٥٦٧٨٩";
+  return String(x).split("").map(function (c) { return (c >= "0" && c <= "9") ? d[Number(c)] : c; }).join("");
+}
+
+function qtClock(zone) {
+  try {
+    const f = new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    const p = {};
+    const parts = f.formatToParts(new Date());
+    for (let i = 0; i < parts.length; i++) p[parts[i].type] = parts[i].value;
+    const wd = QT_DAYKEY[p.weekday];
+    const day = Number(p.day);
+    const mon = Number(p.month);
+    let hh = Number(p.hour);
+    const mm = p.minute;
+    if (!(wd >= 0) || !(day >= 1) || !(mon >= 1)) return null;
+    const suffix = hh < 12 ? "ص" : "م";
+    let h12 = hh % 12;
+    if (h12 === 0) h12 = 12;
+    return QT_DAYS[wd] + " " + qtArDigits(day) + " " + QT_MONTHS[mon - 1] + " الساعة " + qtArDigits(h12) + ":" + qtArDigits(mm) + " " + suffix;
+  } catch (e) {
+    return null;
+  }
+}
+
+function qtCalc(input) {
+  const t = String(input || "").split(" ").join("").split(String.fromCharCode(9)).join("");
+  if (!t || t.length > 120) return null;
+  for (let k = 0; k < t.length; k++) {
+    if ("0123456789+*/%().-".indexOf(t[k]) === -1) return null;
+  }
+  let i = 0;
+  function factor() {
+    if (t[i] === "(") {
+      i++;
+      const v = expr();
+      if (t[i] !== ")") throw new Error("bad");
+      i++;
+      return v;
+    }
+    if (t[i] === "-") { i++; return -factor(); }
+    if (t[i] === "+") { i++; return factor(); }
+    let s = "";
+    while (i < t.length && ((t[i] >= "0" && t[i] <= "9") || t[i] === ".")) { s += t[i]; i++; }
+    if (!s || s === ".") throw new Error("bad");
+    return parseFloat(s);
+  }
+  function term() {
+    let v = factor();
+    while (t[i] === "*" || t[i] === "/" || t[i] === "%") {
+      const op = t[i];
+      i++;
+      const r = factor();
+      if ((op === "/" || op === "%") && r === 0) throw new Error("zero");
+      if (op === "*") v = v * r;
+      else if (op === "/") v = v / r;
+      else v = v % r;
+    }
+    return v;
+  }
+  function expr() {
+    let v = term();
+    while (t[i] === "+" || t[i] === "-") {
+      const op = t[i];
+      i++;
+      const r = term();
+      v = op === "+" ? v + r : v - r;
+    }
+    return v;
+  }
+  try {
+    const v = expr();
+    if (i !== t.length || !isFinite(v)) return null;
+    return String(Math.round(v * 1e10) / 1e10);
+  } catch (e) {
+    return null;
+  }
+}
+
+const QT_WCODE = {
+  0: "صافي", 1: "صافي تقريبا", 2: "غيوم خفيفة", 3: "غيوم", 45: "شبورة", 48: "شبورة",
+  51: "رذاذ خفيف", 53: "رذاذ", 55: "رذاذ غزير", 61: "مطر خفيف", 63: "مطر", 65: "مطر غزير",
+  71: "تلج خفيف", 73: "تلج", 75: "تلج غزير", 80: "زخات مطر", 81: "زخات مطر", 82: "زخات قوية",
+  95: "عاصفة رعدية", 96: "عاصفة رعدية", 99: "عاصفة رعدية قوية"
+};
+
+async function qtWeather(city) {
+  const name = city || "القاهرة";
+  try {
+    const g = await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=ar&name=" + encodeURIComponent(name), { headers: { "user-agent": UA } });
+    if (!g.ok) return null;
+    const gj = await g.json();
+    const hit = gj && gj.results && gj.results[0];
+    if (!hit) return null;
+    const w = await fetch("https://api.open-meteo.com/v1/forecast?latitude=" + hit.latitude + "&longitude=" + hit.longitude + "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto", { headers: { "user-agent": UA } });
+    if (!w.ok) return null;
+    const wj = await w.json();
+    const c = wj && wj.current;
+    if (!c || c.temperature_2m == null) return null;
+    const desc = QT_WCODE[Number(c.weather_code)] || "حالة مش معروفة";
+    return "الطقس في " + String(hit.name || name) + ": " + desc + "، الحرارة " + String(Math.round(Number(c.temperature_2m))) + " درجة، الرطوبة " + String(Math.round(Number(c.relative_humidity_2m))) + " في المية، الريح " + String(Math.round(Number(c.wind_speed_10m))) + " كيلو في الساعة.";
+  } catch (e) {
+    return null;
+  }
+}
+
+function qtIsArabic(s) {
+  const t = String(s || "");
+  let ar = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 1536 && c <= 1791) ar++;
+  }
+  return ar > t.length / 4;
+}
+
+async function quickTool(env, raw) {
+  const t = String(raw || "").trim();
+  if (!t || t.length > 400) return null;
+  const n = qtNorm(t);
+  // weather
+  if (n.indexOf("الطقس") === 0 || n.indexOf("الجو") === 0 || n.indexOf("weather") === 0) {
+    const city = qtCity(t);
+    const w = await qtWeather(city ? city[0] : null);
+    return w || QT_FAIL_W;
+  }
+  // time
+  if (n.indexOf("الوقت") === 0 || n.indexOf("الساعه") === 0 || n.indexOf("التاريخ") === 0 || n.indexOf("تاريخ اليوم") === 0 || n.indexOf("الساعه كام") > -1) {
+    const city = qtCity(t);
+    const zone = city ? city[1] : "Africa/Cairo";
+    const label = city ? city[0] : "القاهرة";
+    const v = qtClock(zone);
+    if (!v) return "مش قادر أجيب الوقت دلوقتي. جرب تاني بعد شوية.";
+    return "الوقت في " + label + ": " + v + ".";
+  }
+
+  // calculate
+  const calcBody = t.replace(/^(احسب|احسبلي|احسب لي|كام|كم|calc) */i, "").trim();
+  let hasDigit = false;
+  let hasOp = false;
+  for (let i = 0; i < calcBody.length; i++) {
+    const c = calcBody[i];
+    if (c >= "0" && c <= "9") hasDigit = true;
+    if ("+*/%-".indexOf(c) > -1) hasOp = true;
+  }
+  if (hasDigit && hasOp) {
+    const v = qtCalc(calcBody);
+    if (v) return "الناتج " + v + ".";
+    return QT_FAIL_CALC;
+  }
+  return null;
+}
+
 async function chatReply(env, chatId, text) {
+  const quick = await quickTool(env, text);
+  if (quick) { await say(env, chatId, quick); return; }
   const key = "h:" + chatId;
   let history = [];
   try {
@@ -1791,24 +1975,75 @@ async function chatReply(env, chatId, text) {
   }
 }
 
+async function tgCore(env, method, body, opts) {
+  const o = opts || {};
+  const allowRetry = o.retry === false ? false : true;
+  let attempt = 0;
+  for (;;) {
+    let r = null;
+    try {
+      const init = { method: "POST", body: body };
+      if (typeof body === "string") init.headers = { "content-type": "application/json" };
+      r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, init);
+    } catch (e) {
+      return { ok: false, id: 0, status: 0, retry: 0, desc: "network", json: null };
+    }
+    let j = null;
+    try { j = await r.json(); } catch (e) { j = null; }
+    if (r.ok && j && j.ok) {
+      return { ok: true, id: Number((j.result && j.result.message_id) || 0), status: r.status, retry: 0, desc: "", json: j };
+    }
+    const desc = String((j && j.description) || "").slice(0, 120);
+    const code = Number((j && j.error_code) || r.status || 0);
+    const wait = Number((j && j.parameters && j.parameters.retry_after) || 0);
+    if (code === 429 && allowRetry && attempt === 0) {
+      attempt++;
+      const secs = Math.min(Math.max(wait, 1), 3);
+      await new Promise(function (res) { setTimeout(res, secs * 1000); });
+      continue;
+    }
+    return { ok: false, id: 0, status: code, retry: wait, desc: desc, json: j };
+  }
+}
+
+const TG_FAIL = {
+  rate: "تيليجرام طالب استنى شوية قبل ما أبعت تاني. جرب بعد دقيقة.",
+  net: "مش قادر أوصل لتليجرام دلوقتي. جرب تاني بعد شوية.",
+  tg: "تيليجرام رفض الرسالة دلوقتي. جرب تاني بعد شوية."
+};
+
+async function failTell(env, chatId, res) {
+  try {
+    if (!chatId) return;
+    const k = "failnote:" + chatId;
+    const last = Number(await env.STATE.get(k) || 0);
+    if (last && Date.now() - last < 600000) return;
+    await env.STATE.put(k, String(Date.now()), { expirationTtl: 900 });
+    const kind = res.status === 429 ? "rate" : (res.status === 0 ? "net" : "tg");
+    await tgCore(env, "sendMessage", JSON.stringify({ chat_id: chatId, text: TG_FAIL[kind] }), { retry: false });
+  } catch (e) {}
+}
+
 async function tg(env, method, payload) {
   if (env.__capture) {
     if (method === "deleteMessage") env.__capture.push({ chat: String(payload.chat_id), text: "[delete] " + payload.message_id, bytes: 0, buttons: null });
     return true;
   }
-  let r = null;
-  try {
-    r = await fetchRetry(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    }, "tg " + method);
-  } catch (e) {
-    safeLog("tg", method, "threw", (e && e.message) || e);
-    return false;
+  if (method === "sendMessage" && !String(payload.text || "").trim()) {
+    safeLog("tg skip empty text", String(payload.chat_id || ""));
+    return true;
   }
-  if (!r.ok) safeLog(method, "failed", r.status, await r.text());
-  return r.ok;
+  if (method === "sendChatAction") {
+    const acts = ["typing", "upload_photo", "record_video", "upload_video", "record_voice", "upload_voice", "upload_document", "choose_sticker", "find_location", "record_video_note", "upload_video_note"];
+    if (acts.indexOf(String(payload.action || "")) < 0) payload.action = "typing";
+  }
+  const res = await tgCore(env, method, JSON.stringify(payload));
+  if (!res.ok) {
+    safeLog("tg", method, "failed", res.status, res.desc);
+    try { await dashErr(env, new Error("tg " + method + " " + res.status + " " + res.desc)); } catch (e) {}
+    if (method === "sendMessage") await failTell(env, String(payload.chat_id || ""), res);
+  }
+  return res.ok;
 }
 
 async function say(env, chatId, text, markup) {
@@ -2201,6 +2436,7 @@ async function ttsArm(env, chatId) {
 // his setup is saved per service: switching to the other one never wipes it,
 // and the key is never touched by switching
 async function ttsEntry(env, chatId) {
+  if (!(await flagOn(env, "flag:tts"))) { await say(env, chatId, FLAG_OFF_TTS); return; }
   const s = await ttsSaved(env);
   if (s.svc === "m") {
     if (!(await gemKey(env))) {
@@ -2286,9 +2522,9 @@ async function sendAudioFile(env, chatId, bytes, title, mime, filename) {
       fd.append("chat_id", String(chatId));
       fd.append("title", String(title).slice(0, 60));
       fd.append(field, new Blob([bytes], { type: mime }), filename);
-      const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, { method: "POST", body: fd });
-      if (!r.ok) safeLog(method, "failed", r.status);
-      return r.ok;
+      const res = await tgCore(env, method, fd);
+      if (!res.ok) safeLog(method, "failed", res.status, res.desc);
+      return res.ok;
     } catch (e) {
       safeLog(method, "error", String(e));
       return false;
@@ -2384,16 +2620,12 @@ async function refreshMemory(env, chatId, history) {
 const VOICE_FAIL = "مقدرتش أسمع الرسالة. جرب تبعت الصوت تاني أو اكتبها في رسالة.";
 
 async function tgJson(env, method, payload) {
-  const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!r.ok) {
-    safeLog(method, "failed", r.status, await r.text());
+  const res = await tgCore(env, method, JSON.stringify(payload));
+  if (!res.ok) {
+    safeLog(method, "failed", res.status, res.desc);
     return null;
   }
-  try { return await r.json(); } catch (e) { return null; }
+  return res.json;
 }
 
 // a voice note is a question: transcribe it here, and answer it like typed text.
@@ -2427,6 +2659,18 @@ function cleanHeard(t) {
 
 async function onUpdate(env, ctx, update) {
   const t0 = Date.now();
+  try {
+    const u = update || {};
+    const chObj = (u.message || u.edited_message || u.channel_post || {}).chat || (u.callback_query && u.callback_query.message && u.callback_query.message.chat) || {};
+    const ch = String(chObj.id || "");
+    if (ch) {
+      const seen = await env.STATE.get("seen:" + ch);
+      if (!seen) await env.STATE.put("seen:" + ch, String(Date.now()));
+    }
+    let last = 0;
+    try { last = Number(await env.STATE.get("lastupd") || 0); } catch (e0) {}
+    if (!last || Date.now() - last > 60000) await env.STATE.put("lastupd", String(Date.now()));
+  } catch (e) {}
 
   // ---- a button was tapped
   const cq = update.callback_query;
@@ -2672,6 +2916,17 @@ async function onUpdate(env, ctx, update) {
   if (!msg || !msg.chat) return new Response("ok", { status: 200 });
   const chatId = msg.chat.id;
   if (String(chatId) !== String(env.OWNER_CHAT_ID)) return new Response("ok", { status: 200 });
+  // a bare number is never something he typed to talk to the bot: it is a login code
+  // or a code he copied. Answer nothing, and record nothing, so his history stays clean.
+  const maybeCode = String(msg.text || "").trim();
+  if (/^[0-9]{4,8}$/.test(maybeCode)) {
+    let isCode = false;
+    try {
+      const ch = await dashSign(env, "code:" + maybeCode);
+      isCode = !!(ch && (await env.STATE.get("dashc:" + ch)));
+    } catch (e) { isCode = false; }
+    if (isCode) return new Response("ok", { status: 200, headers: { "x-stems-code": "1" } });
+  }
 
   const text = (msg.text || "").trim().toLowerCase();
   const reply = async (t, markup) => {
@@ -2795,6 +3050,18 @@ async function onUpdate(env, ctx, update) {
 
   // ---- plain text with nothing attached: answer as an assistant
   const raw = (msg.text || "").trim();
+  if (!audio && raw && (REM_LIST.test(raw) || REM_CANCEL.test(raw) || (REM_ASK.test(raw) && REM_TIME.test(raw)))) {
+    ctx.waitUntil((async () => {
+      try { await remHandle(env, chatId, raw); } catch (e) { safeLog("reminder failed", String(e)); await say(env, chatId, REM_SET_FAIL); }
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-rem": "1" } });
+  }
+  if (!audio && raw && (NOTE_ADD.test(raw) || NOTE_LIST.test(raw) || NOTE_DEL.test(raw) || TASK_ADD.test(raw) || TASK_LIST.test(raw) || TASK_DONE.test(raw))) {
+    ctx.waitUntil((async () => {
+      try { await memHandle(env, chatId, raw); } catch (e) { safeLog("memory failed", String(e)); await say(env, chatId, "مقدرتش أنفذ الطلب دلوقتي. جرب تاني."); }
+    })());
+    return new Response("ok", { status: 200, headers: { "x-stems-mem": "1" } });
+  }
   const clip = TIKTOK.exec(raw);
   if (!audio && clip && !CLIP_TALK.test(raw) && (CLIP_ASK.test(raw) || raw.replace(clip[1], "").trim().length < 3)) {
     ctx.waitUntil((async () => {
@@ -2864,6 +3131,7 @@ async function onUpdate(env, ctx, update) {
 
   if (!audio || !audio.file_id) return reply(NOT_AUDIO);
   if (Number(audio.file_size || 0) > MAX_DOWNLOAD) return reply(TOO_BIG);
+  if (!(await flagOn(env, "flag:sep"))) return reply(FLAG_OFF_SEP);
 
   const rec = {
     file_id: String(audio.file_id),
@@ -2884,9 +3152,804 @@ async function onUpdate(env, ctx, update) {
   return reply(PICK, keyboard("m", key, DEFAULT));
 }
 
+// ---- Dashboard (/dash): owner login with a one-time code sent on Telegram ----
+const DASH_PATH = "/dash";
+const DASH_MSG = {
+  sent: "بعتنا كود على تليجرام. اكتبه تحت واضغط دخول.",
+  bad: "الكود غلط أو انتهت صلاحيته. اطلب كود جديد.",
+  slow: "استنى دقيقة قبل ما تطلب كود تاني.",
+  locked: "محاولات كتير. استنى ربع ساعة وجرب تاني.",
+  off: "الدخول مش متاح دلوقتي.",
+  out: "خرجت من اللوحة.",
+  saved: "تم الحفظ.",
+  bcok: "اتبعتت.",
+  bcnone: "مفيش حد تتبعتله الرسالة، فما اتبعتش حاجة."
+};
+
+function dashHtml(body) {
+  const css = 'body{font-family:system-ui,Tahoma,Arial,sans-serif;margin:0;padding:20px;line-height:1.8;background:#fff;color:#111}main{max-width:420px}h1{font-size:22px;margin:0 0 10px}p{font-size:17px;margin:0 0 14px}label{display:block;font-size:17px;margin:16px 0 6px}input,textarea{font-size:18px;padding:10px;width:100%;max-width:340px;border:2px solid #111;border-radius:6px;background:#fff;color:#111}button{font-size:18px;padding:12px 18px;margin:8px 0;border:2px solid #111;border-radius:6px;background:#fff;color:#111}button.go{background:#111;color:#fff}div.msg{font-size:17px;border:2px solid #111;border-radius:6px;padding:10px;margin:0 0 16px}';
+  return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة التحكم</title><style>' + css + '</style></head><body><main>' + body + '</main></body></html>';
+}
+
+function dashRes(body, status) {
+  return new Response(body, { status: status || 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+function dashRedirect(m) {
+  return new Response(null, { status: 303, headers: { location: DASH_PATH + "?m=" + m, "cache-control": "no-store" } });
+}
+
+async function dashSign(env, data) {
+  const s = String(env.DASH_SESSION_KEY || "");
+  if (!s) return null;
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(s), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(data));
+  return [...new Uint8Array(sig)].map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+}
+
+async function dashSessionOk(request, env) {
+  const c = request.headers.get("cookie") || "";
+  const m = c.match(/(?:^|; )stems_dash=([^;]+)/);
+  if (!m) return false;
+  const v = decodeURIComponent(m[1]);
+  const dot = v.indexOf(".");
+  if (dot < 1) return false;
+  const exp = v.slice(0, dot);
+  const sig = v.slice(dot + 1);
+  if (!exp || exp.replace(/[^0-9]/g, "") !== exp) return false;
+  if (Number(exp) < Date.now()) return false;
+  const want = await dashSign(env, "dash:" + exp);
+  if (!want || want.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
+
+// ---- Dashboard read-only screens ----
+function dashEsc(s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function dashWhen(ts) {
+  const n = Number(ts || 0);
+  if (!n) return "";
+  const d = new Date(n + 7200000);
+  const p = function (x) { return (x < 10 ? "0" : "") + x; };
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes());
+}
+
+async function dashErr(env, e) {
+  try {
+    const name = String((e && e.name) || "Error").slice(0, 40);
+    const msg = String((e && e.message) || "").slice(0, 160);
+    let list = [];
+    try { list = (await env.STATE.get("errlog", "json")) || []; } catch (e2) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    list.unshift({ at: Date.now(), t: name + ": " + msg });
+    await env.STATE.put("errlog", JSON.stringify(list.slice(0, 20)));
+  } catch (e3) {}
+}
+
+function dashNav(active) {
+  const items = [["status", "الحالة"], ["users", "المستخدمين"], ["models", "الموديلات"], ["toggles", "التحكم"], ["broadcast", "الرسالة الجماعية"], ["errors", "الأخطاء"]];
+  let h = '<nav><ul>';
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    h += "<li>" + (it[0] === active ? "<strong>" + it[1] + "</strong>" : '<a href="' + DASH_PATH + "?p=" + it[0] + '">' + it[1] + "</a>") + "</li>";
+  }
+  h += "</ul></nav>";
+  h += '<form method="post" action="' + DASH_PATH + '/out"><button type="submit">خروج</button></form>';
+  return h;
+}
+
+async function dashStatus(env) {
+  let hook = null;
+  let hookErr = "";
+  try {
+    const r = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/getWebhookInfo");
+    const j = await r.json();
+    if (j && j.ok) hook = j.result;
+    else hookErr = String((j && j.description) || "");
+  } catch (e) { hookErr = "تعذر الاتصال بتليجرام"; }
+  let last = 0;
+  try { last = Number(await env.STATE.get("lastupd") || 0); } catch (e) {}
+  let out = "<h1>الحالة</h1>" + dashNav("status");
+  out += "<h2>الويبهوك</h2>";
+  if (hook) {
+    out += "<p>الويبهوك متصل: " + (hook.url ? "أيوه" : "لأ") + "</p>";
+    out += "<p>تحديثات مستنية عند تليجرام: " + String(hook.pending_update_count || 0) + "</p>";
+    if (hook.last_error_date) {
+      out += "<p>آخر خطأ من تليجرام: " + dashWhen(Number(hook.last_error_date) * 1000) + " بتوقيت القاهرة، " + dashEsc(String(hook.last_error_message || "")) + "</p>";
+    } else {
+      out += "<p>آخر خطأ من تليجرام: مفيش</p>";
+    }
+  } else {
+    out += "<p>حالة الويبهوك مش متاحة دلوقتي" + (hookErr ? ": " + dashEsc(hookErr) : "") + "</p>";
+  }
+  out += "<h2>آخر رسالة وصلت للبوت</h2>";
+  out += "<p>" + (last ? dashWhen(last) + " بتوقيت القاهرة" : "مفيش رسايل متسجلة من ٢٦ ديسمبر ٢٠٢٦") + "</p>";
+  out += "<h2>النسخة اللي شغالة</h2>";
+  out += "<p>مش متاحة من جوه السيرفر. عشان تظهر محتاجة صلاحية قراءة من كلاودفلير أو ربط بيانات النسخة، والاتنين مش موجودين دلوقتي.</p>";
+  return out;
+}
+
+async function dashUsers(env) {
+  let total = 0;
+  let more = false;
+  try {
+    let cursor = undefined;
+    for (let i = 0; i < 10; i++) {
+      const res = await env.STATE.list({ prefix: "seen:", cursor: cursor });
+      total += res.keys.length;
+      if (res.list_complete) { more = false; break; }
+      cursor = res.cursor;
+      more = true;
+    }
+  } catch (e) {
+    return "<h1>المستخدمين</h1>" + dashNav("users") + "<p>العدد مش متاح دلوقتي.</p>";
+  }
+  let out = "<h1>المستخدمين</h1>" + dashNav("users");
+  out += "<p>عدد المحادثات اللي البوت شافها من ٢٦ ديسمبر ٢٠٢٦: " + String(total) + "</p>";
+  if (more) out += "<p>العدد أكبر من ١٠٠٠٠ والعد وقف عند ١٠٠٠٠.</p>";
+  out += "<p>العد بيبدأ من ٢٦ ديسمبر ٢٠٢٦ لأن البوت ما كانش بيسجل المحادثات قبل التاريخ ده، فمش بيشمل أي حد كلم البوت قبل كده.</p>";
+  return out;
+}
+
+async function dashModels(env) {
+  const get = async function (k) { try { return await env.STATE.get(k); } catch (e) { return null; } };
+  const pref = await get("pref");
+  const cpref = await get("cpref");
+  const kpref = await get("kpref");
+  const sepDefault = MODELS.find(function (x) { return x.code === DEFAULT; });
+  const block = function (title, list, cat, marked, fallback) {
+    let h = "<h2>" + title + "</h2>";
+    h += "<p>المختار دلوقتي: " + dashEsc(marked ? marked.label : fallback) + "</p>";
+    for (let i = 0; i < list.length; i++) {
+      h += '<form method="post" action="' + DASH_PATH + '/model"><input type="hidden" name="cat" value="' + cat + '"><input type="hidden" name="code" value="' + list[i].code + '"><button type="submit">' + dashEsc(list[i].label) + "</button></form>";
+    }
+    return h;
+  };
+  let out = "<h1>الموديلات</h1>" + dashNav("models");
+  out += block("موديل فصل الموسيقى", MODELS, "s", MODELS.find(function (x) { return x.code === pref; }), sepDefault ? sepDefault.label + " (الافتراضي)" : "مفيش اختيار محفوظ");
+  out += block("موديل المحادثة", CHAT_MODELS.filter(function (x) { return (x.cat || "a") === "a"; }), "a", CHAT_MODELS.find(function (x) { return x.code === cpref; }), "مفيش اختيار محفوظ");
+  out += block("موديل البرمجة", CHAT_MODELS.filter(function (x) { return (x.cat || "a") === "p"; }), "p", CHAT_MODELS.find(function (x) { return x.code === kpref; }), "مفيش اختيار محفوظ");
+  return out;
+}
+
+async function dashErrors(env) {
+  let list = [];
+  try { list = (await env.STATE.get("errlog", "json")) || []; } catch (e) { list = []; }
+  if (!Array.isArray(list)) list = [];
+  let out = "<h1>الأخطاء</h1>" + dashNav("errors");
+  if (list.length) {
+    out += "<p>آخر الأخطاء غير المتوقعة، الأحدث الأول.</p><ol>";
+    for (let i = 0; i < list.length; i++) {
+      out += "<li>" + dashWhen(list[i] && list[i].at) + " بتوقيت القاهرة، " + dashEsc(list[i] && list[i].t) + "</li>";
+    }
+    out += "</ol>";
+  } else {
+    out += "<p>مفيش أخطاء مسجلة من ٢٦ ديسمبر ٢٠٢٦. البوت ما كانش بيسجل الأخطاء قبل التاريخ ده.</p>";
+  }
+  out += "<p>اللي بيتسجل هنا اسم الخطأ ورسالته بس، من غير أي نص من رسايل الناس.</p>";
+  return out;
+}
+
+const FLAG_OFF_SEP = "فصل الموسيقى مقفول دلوقتي من لوحة التحكم.";
+const FLAG_OFF_APP = "بناء التطبيقات مقفول دلوقتي من لوحة التحكم.";
+const FLAG_OFF_TTS = "تحويل النص إلى كلام مقفول دلوقتي من لوحة التحكم.";
+
+async function flagOn(env, k) {
+  try {
+    const v = await env.STATE.get(k);
+    return v === "0" ? false : true;
+  } catch (e) { return true; }
+}
+
+async function dashSeenList(env, cap) {
+  const out = [];
+  try {
+    let cursor = undefined;
+    for (let i = 0; i < 10; i++) {
+      const res = await env.STATE.list({ prefix: "seen:", cursor: cursor });
+      for (let k = 0; k < res.keys.length; k++) {
+        const id = String(res.keys[k].name || "").slice(5);
+        if (id && out.indexOf(id) === -1) out.push(id);
+        if (out.length >= cap) return out;
+      }
+      if (res.list_complete) break;
+      cursor = res.cursor;
+    }
+  } catch (e) {}
+  return out;
+}
+
+async function dashBroadcast(env, url) {
+  let out = "<h1>الرسالة الجماعية</h1>" + dashNav("broadcast");
+  let last = null;
+  try { last = await env.STATE.get("bclast", "json"); } catch (e) { last = null; }
+  if (last) {
+    out += "<h2>آخر رسالة جماعية</h2>";
+    out += "<p>" + dashWhen(last.at) + " بتوقيت القاهرة، اتبعتت لـ " + String(last.sent || 0) + " وفشلت لـ " + String(last.failed || 0) + ".</p>";
+  }
+  const list = await dashSeenList(env, 201);
+  const count = list.length > 200 ? 200 : list.length;
+  out += "<h2>رسالة جديدة</h2>";
+  out += "<p>" + (count === 0 ? "مفيش محادثات مسجلة عند البوت لسه، فمفيش حد تتبعتله الرسالة." : (count === 1 ? "هتتبعت لمحادثة واحدة." : "هتتبعت لـ " + String(count) + " محادثة مسجلة عند البوت.")) + "</p>";
+  out += '<form method="post" action="' + DASH_PATH + '/bc-prev"><label for="bc">نص الرسالة</label><textarea id="bc" name="text" rows="6" required></textarea><button class="go" type="submit">مراجعة</button></form>';
+  return out;
+}
+
+async function dashBcConfirm(env, url) {
+  const id = String(url.searchParams.get("id") || "");
+  let text = null;
+  try { text = await env.STATE.get("bc:" + id); } catch (e) { text = null; }
+  if (!text) return "<h1>الرسالة الجماعية</h1>" + dashNav("broadcast") + "<p>المراجعة دي انتهت صلاحيتها. اكتب الرسالة من الأول.</p>";
+  const list = await dashSeenList(env, 201);
+  const count = list.length > 200 ? 200 : list.length;
+  let out = "<h1>مراجعة الرسالة</h1>" + dashNav("broadcast");
+  out += "<h2>النص اللي هيتبعت</h2>";
+  out += "<p>" + dashEsc(text).split(String.fromCharCode(10)).join("<br>") + "</p>";
+  out += "<h2>عدد المستلمين</h2>";
+  if (count === 0) {
+    out += "<p>مفيش حد تتبعتله الرسالة دلوقتي، فمش هتتبعت.</p>";
+  } else {
+    out += "<p>" + (count === 1 ? "هتتبعت لمحادثة واحدة." : "هتتبعت لـ " + String(count) + " محادثة.") + "</p>";
+    out += '<form method="post" action="' + DASH_PATH + '/bc-send"><input type="hidden" name="id" value="' + dashEsc(id) + '"><button class="go" type="submit">ابعت دلوقتي</button></form>';
+  }
+  return out;
+}
+
+async function dashToggles(env) {
+  const items = [["flag:sep", "فصل الموسيقى"], ["flag:app", "بناء التطبيقات"], ["flag:tts", "تحويل النص إلى كلام"]];
+  let out = "<h1>التحكم</h1>" + dashNav("toggles");
+  for (let i = 0; i < items.length; i++) {
+    const on = await flagOn(env, items[i][0]);
+    out += "<h2>" + items[i][1] + "</h2>";
+    out += "<p>دلوقتي: " + (on ? "شغال" : "مقفول") + "</p>";
+    out += '<form method="post" action="' + DASH_PATH + '/flag"><input type="hidden" name="name" value="' + items[i][0] + '"><input type="hidden" name="value" value="' + (on ? "0" : "1") + '"><button type="submit">' + (on ? "اقفله" : "شغله") + "</button></form>";
+  }
+  return out;
+}
+
+async function dashScreens(env, url) {
+  const p = String(url.searchParams.get("p") || "status");
+  const m = String(url.searchParams.get("m") || "");
+  const note = DASH_MSG[m] ? '<div class="msg" role="status">' + DASH_MSG[m] + "</div>" : "";
+  let body;
+  if (p === "users") body = await dashUsers(env);
+  else if (p === "models") body = await dashModels(env);
+  else if (p === "toggles") body = await dashToggles(env);
+  else if (p === "broadcast") body = await dashBroadcast(env, url);
+  else if (p === "bc") body = await dashBcConfirm(env, url);
+  else if (p === "errors") body = await dashErrors(env);
+  else body = await dashStatus(env);
+  return dashHtml(note + body);
+}
+async function dashFetch(request, env, url) {
+  const p = url.pathname;
+  if (!String(env.DASH_SESSION_KEY || "")) return dashRes(dashHtml('<h1>لوحة التحكم</h1><div class="msg">' + DASH_MSG.off + '</div>'), 503);
+  if (p === DASH_PATH) {
+    if (request.method !== "GET") return dashRes(dashHtml('<h1>لوحة التحكم</h1><div class="msg">' + DASH_MSG.off + '</div>'), 405);
+    if (await dashSessionOk(request, env)) {
+      return dashRes(await dashScreens(env, url));
+    }
+    const m = String(url.searchParams.get("m") || "");
+    const msg = DASH_MSG[m] ? '<div class="msg" role="status" aria-live="polite">' + DASH_MSG[m] + '</div>' : "";
+    const body = '<h1>لوحة التحكم</h1><p>الدخول بكود بيتبعت على تليجرام صاحب البوت.</p>' + msg +
+      '<form method="post" action="' + DASH_PATH + '/send"><button type="submit">ابعت كود الدخول</button></form>' +
+      '<form method="post" action="' + DASH_PATH + '/verify"><label for="code">كود الدخول</label>' +
+      '<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>' +
+      '<button class="go" type="submit">دخول</button></form>';
+    return dashRes(dashHtml(body));
+  }
+  if (p !== DASH_PATH + "/send" && p !== DASH_PATH + "/verify") {
+    if (!(await dashSessionOk(request, env))) return new Response("no", { status: 403 });
+  }
+  if (p === DASH_PATH + "/remtest") {
+    const chat = "test:" + String(url.searchParams.get("chat") || "one");
+    const text = String(url.searchParams.get("text") || "");
+    const out = {};
+    if (text === "dump") {
+      out.list = await remCall(env, chat, { op: "list" });
+      return dashRes(dashHtml("<pre>" + dashEsc(JSON.stringify(out, null, 1)) + "</pre>"));
+    }
+    let cap = null;
+    try { cap = []; env.__capture = cap; } catch (e) { cap = null; }
+    try { await remHandle(env, chat, text); out.ran = true; } catch (e) { out.err = String(e); }
+    out.said = cap ? cap.map((x) => x.text) : null;
+    try { delete env.__capture; } catch (e) {}
+    return dashRes(dashHtml("<pre>" + dashEsc(JSON.stringify(out, null, 1)) + "</pre>"));
+  }
+  if (p === DASH_PATH + "/memtest") {
+    const chat = "test:" + String(url.searchParams.get("chat") || "one");
+    const text = String(url.searchParams.get("text") || "");
+    const out = {};
+    let cap = null;
+    try { cap = []; env.__capture = cap; } catch (e) { cap = null; }
+    try { await memHandle(env, chat, text); out.ran = true; } catch (e) { out.err = String(e); }
+    out.said = cap ? cap.map((x) => x.text) : null;
+    try { delete env.__capture; } catch (e) {}
+    return dashRes(dashHtml("<pre>" + dashEsc(JSON.stringify(out, null, 1)) + "</pre>"));
+  }
+  if (p === DASH_PATH + "/cliptest") {
+    const u = String(url.searchParams.get("u") || "");
+    const out = { url: u };
+    try {
+      const r = await fetch("https://www.tikwm.com/api/?url=" + encodeURIComponent(u), { headers: { "user-agent": UA, accept: "application/json" } });
+      out.status = r.status;
+      const body = await r.text();
+      out.body = body.slice(0, 300);
+    } catch (e) { out.threw = String(e); }
+    return dashRes(dashHtml("<pre>" + dashEsc(JSON.stringify(out, null, 1)) + "</pre>"));
+  }
+  if (p === DASH_PATH + "/send" && request.method === "POST") {
+    let last = 0;
+    try { last = Number(await env.STATE.get("dashlast") || 0); } catch (e) {}
+    if (last && Date.now() - last < 60000) return dashRedirect("slow");
+    const rnd = new Uint32Array(1);
+    crypto.getRandomValues(rnd);
+    const code = String(100000 + (rnd[0] % 900000));
+    const h = await dashSign(env, "code:" + code);
+    try { await env.STATE.put("dashlast", String(Date.now()), { expirationTtl: 3600 }); } catch (e) {}
+    try { await env.STATE.put("dashc:" + h, "1", { expirationTtl: 300 }); } catch (e) {}
+    const res = await tgCore(env, "sendMessage", JSON.stringify({ chat_id: String(env.OWNER_CHAT_ID), text: "كود الدخول للوحة التحكم: " + code + " (صالح خمس دقايق)" }), { retry: false });
+    const sent = res.ok;
+    return dashRedirect(sent ? "sent" : "off");
+  }
+  if (p === DASH_PATH + "/verify" && request.method === "POST") {
+    const ip = String(request.headers.get("CF-Connecting-IP") || "?");
+    let fails = 0;
+    try { fails = Number(await env.STATE.get("dashf:" + ip) || 0); } catch (e) {}
+    if (fails >= 5) return dashRedirect("locked");
+    let code = "";
+    try { const f = await request.formData(); code = String(f.get("code") || "").replace(/[^0-9]/g, "").slice(0, 6); } catch (e) { code = ""; }
+    let ok = false;
+    if (code.length === 6) {
+      const h = await dashSign(env, "code:" + code);
+      try { ok = !!(await env.STATE.get("dashc:" + h)); } catch (e) { ok = false; }
+      if (ok) { try { await env.STATE.delete("dashc:" + h); } catch (e) {} }
+    }
+    if (!ok) {
+      try { await env.STATE.put("dashf:" + ip, String(fails + 1), { expirationTtl: 900 }); } catch (e) {}
+      return dashRedirect("bad");
+    }
+    try { await env.STATE.delete("dashf:" + ip); } catch (e) {}
+    const exp = String(Date.now() + 43200000);
+    const sig = await dashSign(env, "dash:" + exp);
+    return new Response(null, { status: 303, headers: {
+      location: DASH_PATH,
+      "cache-control": "no-store",
+      "set-cookie": "stems_dash=" + exp + "." + sig + "; Path=" + DASH_PATH + "; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"
+    }});
+  }
+  if (p === DASH_PATH + "/selftest") {
+    const res = await tgCore(env, "getMe", "{}", { retry: false });
+    const line = res.ok ? "الإرسال شغال. تيليجرام رد على الفحص." : "الإرسال مش شغال دلوقتي. كود " + String(res.status) + " " + dashEsc(res.desc);
+    const clk = qtClock("Africa/Cairo");
+    const clkLine = clk ? clk : "الوقت مش متاح في السيرفر.";
+    const calcLine = qtCalc("7*(3+2)") || "الحساب مش شغال.";
+    let deep = "";
+    if (url.searchParams.get("deep") === "1") {
+      const w = await qtWeather("القاهرة");
+      const tr = await qtTranslate("hello", "ar");
+    }
+    return dashRes(dashHtml("<h1>فحص الإرسال</h1>" + dashNav("status") + "<p>" + line + "</p><p>الوقت: " + dashEsc(clkLine) + "</p><p>الحساب: " + dashEsc(calcLine) + "</p>" + deep));
+  }
+  if (p === DASH_PATH + "/model" && request.method === "POST") {
+    let f = null;
+    try { f = await request.formData(); } catch (e) { f = null; }
+    const cat = String((f && f.get("cat")) || "");
+    const code = String((f && f.get("code")) || "");
+    let ok = false;
+    if (cat === "s") {
+      ok = MODELS.some(function (x) { return x.code === code; });
+      if (ok) { try { await env.STATE.put("pref", code); } catch (e) { ok = false; } }
+    } else if (cat === "a") {
+      ok = CHAT_MODELS.some(function (x) { return x.code === code && (x.cat || "a") === "a"; });
+      if (ok) { try { await env.STATE.put("cpref", code); } catch (e) { ok = false; } }
+    } else if (cat === "p") {
+      ok = CHAT_MODELS.some(function (x) { return x.code === code && (x.cat || "a") === "p"; });
+      if (ok) { try { await env.STATE.put("kpref", code); } catch (e) { ok = false; } }
+    }
+    return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=models&m=" + (ok ? "saved" : "bad"), "cache-control": "no-store" } });
+  }
+  if (p === DASH_PATH + "/flag" && request.method === "POST") {
+    let f = null;
+    try { f = await request.formData(); } catch (e) { f = null; }
+    const name = String((f && f.get("name")) || "");
+    const value = String((f && f.get("value")) || "");
+    const allowed = ["flag:sep", "flag:app", "flag:tts"];
+    let ok = allowed.indexOf(name) > -1 && (value === "0" || value === "1");
+    if (ok) { try { await env.STATE.put(name, value); } catch (e) { ok = false; } }
+    return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=toggles&m=" + (ok ? "saved" : "bad"), "cache-control": "no-store" } });
+  }
+  if (p === DASH_PATH + "/bc-prev" && request.method === "POST") {
+    let f = null;
+    try { f = await request.formData(); } catch (e) { f = null; }
+    const text = String((f && f.get("text")) || "").trim().slice(0, 3000);
+    if (!text) return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=broadcast&m=bad", "cache-control": "no-store" } });
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    try { await env.STATE.put("bc:" + id, text, { expirationTtl: 600 }); } catch (e) {}
+    return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=bc&id=" + id, "cache-control": "no-store" } });
+  }
+  if (p === DASH_PATH + "/bc-send" && request.method === "POST") {
+    let f = null;
+    try { f = await request.formData(); } catch (e) { f = null; }
+    const id = String((f && f.get("id")) || "");
+    let text = null;
+    try { text = await env.STATE.get("bc:" + id); } catch (e) { text = null; }
+    if (!text) return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=broadcast&m=bad", "cache-control": "no-store" } });
+    try { await env.STATE.delete("bc:" + id); } catch (e) {}
+    const list = await dashSeenList(env, 200);
+    if (!list.length) return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=broadcast&m=bcnone", "cache-control": "no-store" } });
+    let sent = 0;
+    let failed = 0;
+    for (let i = 0; i < list.length; i++) {
+      let ok = false;
+      let stop = false;
+      const res = await tgCore(env, "sendMessage", JSON.stringify({ chat_id: list[i], text: text }), { retry: false });
+      ok = res.ok;
+      if (!ok && res.status === 429) stop = true;
+      if (ok) sent++; else failed++;
+      if (stop) break;
+      if (i % 20 === 19) await new Promise(function (res) { setTimeout(res, 1000); });
+    }
+    const rec = { at: Date.now(), total: list.length, sent: sent, failed: failed, text: text.slice(0, 300) };
+    try { await env.STATE.put("bclast", JSON.stringify(rec)); } catch (e) {}
+    let log = [];
+    try { log = (await env.STATE.get("bclog", "json")) || []; } catch (e) { log = []; }
+    if (!Array.isArray(log)) log = [];
+    log.unshift(rec);
+    try { await env.STATE.put("bclog", JSON.stringify(log.slice(0, 20))); } catch (e) {}
+    return new Response(null, { status: 303, headers: { location: DASH_PATH + "?p=broadcast&m=bcok", "cache-control": "no-store" } });
+  }
+  if (p === DASH_PATH + "/out" && request.method === "POST") {
+    return new Response(null, { status: 303, headers: {
+      location: DASH_PATH + "?m=out",
+      "cache-control": "no-store",
+      "set-cookie": "stems_dash=; Path=" + DASH_PATH + "; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+    }});
+  }
+  return new Response("no", { status: 404 });
+}
+// ---- reminders: one durable object per chat, an alarm wakes it and it sends.
+// He books, lists and cancels in plain Arabic; nothing is stored outside his chat.
+const REM_MAX = 20;
+const REM_BAD = "مقدرتش أفهم الميعاد. قول مثلا: فكرني بعد ١٠ دقايق أشرب مياه، أو فكرني الساعة ٥ أروح الجيم.";
+const REM_NONE = "مفيش تذكيرات متسجلة دلوقتي.";
+const REM_MANY = "عندك تذكيرات كتير مسجلة. امسح واحد الأول وبعدين سجل التاني.";
+const REM_SET_FAIL = "مقدرتش أسجل التذكير دلوقتي. جرب تاني بعد شوية.";
+const REM_ASK = /^(فكرني|فكرنى|ذكرني|ذكرنى|نبهني|نبهنى)/;
+const REM_TIME = /(بعد|الساعة|الساعه|بكرة|دقايق|دقائق|دقيقه|دقيقة|دقيقتين|ساعات|ساعتين|ساعة|ساعه|الصبح|الفجر|بالليل|الليل|الضهر|يومين|يوم|ايام|أيام)/;
+const REM_LIST = /^(المنبهات|التذكيرات|فكرني بإيه|فكرني بايه|مواعيدي)\s*[.؟!]*$/;
+const REM_CANCEL = /^(الغي|ألغي|الغى|امسح|شيل)\s+(التذكير|المنبه|تذكير|منبه)\s+([0-9٠-٩]+)/;
+
+function remArNum(n) {
+  const d = ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"];
+  return String(n).split("").map((c) => (c >= "0" && c <= "9" ? d[Number(c)] : c)).join("");
+}
+
+function remLatin(s) {
+  const m = { "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4", "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9" };
+  return String(s || "").replace(/[٠-٩]/g, (c) => m[c]);
+}
+
+function remOffset(ms) {
+  const p = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Cairo", hour12: false,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(ms));
+  const o = {};
+  for (const x of p) o[x.type] = x.value;
+  const asUtc = Date.UTC(Number(o.year), Number(o.month) - 1, Number(o.day), Number(o.hour) % 24, Number(o.minute), Number(o.second));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+function remCairoToUtc(y, mo, d, h, mi) {
+  let guess = Date.UTC(y, mo - 1, d, h, mi, 0);
+  for (let k = 0; k < 2; k++) guess = Date.UTC(y, mo - 1, d, h, mi, 0) - remOffset(guess);
+  return guess;
+}
+
+function remParts(ms) {
+  const p = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Cairo", hour12: false,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit",
+  }).formatToParts(new Date(ms));
+  const o = {};
+  for (const x of p) o[x.type] = x.value;
+  return { y: Number(o.year), mo: Number(o.month), d: Number(o.day), h: Number(o.hour) % 24, mi: Number(o.minute) };
+}
+
+function remClock(ms) {
+  const p = remParts(ms);
+  const h12 = p.h % 12 === 0 ? 12 : p.h % 12;
+  const mm = p.mi < 10 ? "0" + p.mi : String(p.mi);
+  return remArNum(h12) + ":" + remArNum(mm) + " " + (p.h < 12 ? "ص" : "م");
+}
+
+function remParse(text) {
+  const t = remLatin(String(text || "")).trim();
+  const frac = /بعد\s+(نص|نصف|ربع|تلت)\s*(ساعة|ساعه)\s*(.*)$/.exec(t);
+  if (frac) {
+    const fmins = frac[1] === "ربع" ? 15 : (frac[1] === "تلت" ? 20 : 30);
+    const fwhat = (frac[3] || "").trim();
+    return { at: Date.now() + fmins * 60000, what: fwhat, label: "بعد " + frac[1] + " ساعة" };
+  }
+  const rel = /بعد\s+([0-9]+)?\s*(\S+)\s*(.*)$/.exec(t);
+  if (rel) {
+    const unit = rel[2] || "";
+    const what = (rel[3] || "").trim();
+    const given = rel[1] === undefined ? 0 : Number(rel[1]);
+    let n = given;
+    let mins = 0;
+    if (unit.indexOf("دق") > -1) mins = given || (unit.indexOf("دقيقتين") === 0 ? 2 : 0);
+    else if (unit.indexOf("ساع") > -1) { if (!n && unit.indexOf("ساعتين") === 0) n = 2; mins = n * 60; }
+    else if (unit.indexOf("يوم") > -1 || unit.indexOf("يام") > -1) { if (!n && unit.indexOf("يومين") === 0) n = 2; mins = n * 1440; }
+    if (mins >= 1 && mins <= 60 * 24 * 30) {
+      const label = "بعد " + (given ? remArNum(given) + " " : "") + unit;
+      return { at: Date.now() + mins * 60000, what, label };
+    }
+  }
+  const clk = /(بكرة\s+)?(?:الساعة|الساعه)\s+([0-9]{1,2})(?::([0-9]{2}))?\s*(بعد الضهر|الصبح|الفجر|بالليل|العشاء|العشا|العصر|الظهر|الضهر|ص|م)?\s*(.*)$/.exec(t);
+  if (clk) {
+    const tomorrow = !!clk[1];
+    let h = Number(clk[2]);
+    let mi = clk[3] ? Number(clk[3]) : 0;
+    const mark = clk[4] || "";
+    let what = (clk[5] || "").trim();
+    const half = /^(?:و\s*النص|والنص|ونص|و\s*الربع|والربع|وربع)\s*/.exec(what);
+    if (half) { if (mi === 0) mi = (half[0].indexOf("ربع") > -1 ? 15 : 30); what = what.slice(half[0].length).trim(); }
+    if (h > 23 || mi > 59) return null;
+    const amMark = (mark === "الصبح" || mark === "الفجر" || mark === "ص");
+    const pmMark = (mark === "بالليل" || mark === "العشاء" || mark === "العشا" || mark === "م");
+    if (amMark) { if (h === 12) h = 0; }
+    else if (pmMark) { if (h === 12) h = 0; else if (h < 12) h += 12; }
+    else if (mark) { if (h < 12) h += 12; }
+    else if (h >= 1 && h <= 11) { h += 12; }
+    const now = remParts(Date.now());
+    let at = remCairoToUtc(now.y, now.mo, now.d, h, mi);
+    if (tomorrow) at += 86400000;
+    if (at <= Date.now() + 60000) at += 86400000;
+    const atp = remParts(at);
+    const dayPart = (atp.y !== now.y || atp.mo !== now.mo || atp.d !== now.d) ? "بكرة " : "";
+    return { at, what, label: dayPart + "الساعة " + remClock(at) };
+  }
+  return null;
+}
+
+async function remCall(env, chatId, body) {
+  const id = env.REMINDERS.idFromName("chat:" + String(chatId));
+  const stub = env.REMINDERS.get(id);
+  const r = await stub.fetch("https://reminder.internal/op", { method: "POST", body: JSON.stringify(body) });
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = null; }
+  return j || { ok: false, why: "bad" };
+}
+
+async function remHandle(env, chatId, raw) {
+  const text = String(raw || "").trim();
+  if (REM_LIST.test(text)) {
+    const got = await remCall(env, chatId, { op: "list" });
+    const list = (got && got.list) || [];
+    if (!list.length) { await say(env, chatId, REM_NONE); return; }
+    let out = "التذكيرات المتسجلة:";
+    for (let i = 0; i < list.length; i++) out += "\n" + remArNum(i + 1) + ". " + list[i].label + ": " + list[i].what;
+    out += "\nعايز تمسح واحد؟ اكتب: الغي التذكير " + remArNum(1) + ".";
+    await say(env, chatId, out);
+    return;
+  }
+  const can = REM_CANCEL.exec(text);
+  if (can) {
+    const n = Number(remLatin(can[3]));
+    const got = await remCall(env, chatId, { op: "del", n });
+    if (got && got.ok) await say(env, chatId, "مسحت التذكير.");
+    else await say(env, chatId, "مفيش تذكير بالرقم ده.");
+    return;
+  }
+  const p = remParse(text);
+  if (!p) {
+    const vague = /(بكرة|النهاردة)\s+(الصبح|بالليل|الفجر)/.test(text) || /(السبت|الاحد|الأحد|الاثنين|الثلاثاء|الاربعاء|الأربعاء|الخميس|الجمعة)/.test(text);
+    if (vague) await say(env, chatId, "الساعة كام بالظبط؟ اكتب مثلا: فكرني بكرة الساعة ٩ الصبح أروح الشغل.");
+    else await say(env, chatId, REM_BAD);
+    return;
+  }
+  const got = await remCall(env, chatId, { op: "add", at: p.at, what: p.what, label: p.label, chat: String(chatId) });
+  if (!got || !got.ok) {
+    await say(env, chatId, (got && got.why === "many") ? REM_MANY : REM_SET_FAIL);
+    return;
+  }
+  const tail = p.label.indexOf("بعد") === 0 ? "، يعني حوالي " + remClock(p.at) : "";
+  await say(env, chatId, "تمام، هفكرك " + p.label + tail + " بتوقيت القاهرة.");
+}
+
+export class Reminders {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async load() {
+    let list = null;
+    try { list = await this.state.storage.get("list"); } catch (e) { list = null; }
+    return Array.isArray(list) ? list : [];
+  }
+
+  async reschedule(list) {
+    const now = Date.now();
+    let next = null;
+    for (const r of list) {
+      if (r.done) continue;
+      if (r.at <= now) continue;
+      if (next === null || r.at < next) next = r.at;
+    }
+    const cur = await this.state.storage.getAlarm();
+    if (next === null) {
+      if (cur) await this.state.storage.deleteAlarm();
+      return;
+    }
+    if (cur === null || Math.abs(cur - next) > 1000) await this.state.storage.setAlarm(next);
+  }
+
+  async fetch(req) {
+    let body = null;
+    try { body = await req.json(); } catch (e) { body = null; }
+    if (!body) return Response.json({ ok: false, why: "bad" });
+    const op = String(body.op || "");
+    let list = await this.load();
+    if (op === "add") {
+      if (list.filter((r) => !r.done).length >= REM_MAX) return Response.json({ ok: false, why: "many" });
+      const at = Number(body.at || 0);
+      if (!at || at <= Date.now()) return Response.json({ ok: false, why: "past" });
+      const id = String(Date.now()) + "-" + String(Math.floor(Math.random() * 10000));
+      list.push({ id, at, what: String(body.what || "").slice(0, 300), label: String(body.label || ""), chat: String(body.chat || ""), done: false });
+      await this.state.storage.put("list", list);
+      try { await this.reschedule(list); } catch (e) {
+        await dashErr(this.env, new Error("reminder alarm failed: " + String(e)));
+        return Response.json({ ok: false, why: "alarm" });
+      }
+      return Response.json({ ok: true, id, n: list.length });
+    }
+    if (op === "list") {
+      return Response.json({ ok: true, list: list.filter((r) => !r.done).map((r) => ({ at: r.at, what: r.what, label: r.label })) });
+    }
+    if (op === "del") {
+      const live = list.filter((r) => !r.done);
+      const n = Number(body.n || 0);
+      if (!n || n < 1 || n > live.length) return Response.json({ ok: false });
+      const target = live[n - 1];
+      list = list.filter((r) => r.id !== target.id);
+      await this.state.storage.put("list", list);
+      await this.reschedule(list);
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ok: false, why: "op" });
+  }
+
+  async alarm() {
+    let list = await this.load();
+    const now = Date.now();
+    const due = list.filter((r) => !r.done && r.at <= now + 60000);
+    if (!due.length) {
+      await this.reschedule(list);
+      return;
+    }
+    for (const r of due) { r.done = true; r.doneAt = now; }
+    await this.state.storage.put("list", list);
+    for (const r of due) {
+      const text = (r.what ? ("تذكير: " + r.what + "\n") : "تذكير.\n") + "الوقت اللي طلبته: " + r.label;
+      let sent = false;
+      for (let k = 0; k < 2 && !sent; k++) {
+        try {
+          const res = await tg(this.env, "sendMessage", { chat_id: r.chat, text });
+          sent = !!(res && res.ok);
+        } catch (e) { sent = false; }
+        if (!sent && k === 0) await new Promise((z) => setTimeout(z, 2000));
+      }
+      if (!sent) await dashErr(this.env, new Error("reminder send failed " + r.id));
+    }
+    const keep = list.filter((r) => !r.done || now - (r.doneAt || 0) < 86400000);
+    await this.state.storage.put("list", keep.slice(-REM_MAX));
+    await this.reschedule(keep);
+  }
+}
+
+// ---- notes and a task list, kept in KV and scoped to the chat that wrote them.
+const MEM_MAX = 50;
+const MEM_NONE = "مفيش حاجة مسجلة دلوقتي.";
+const MEM_FULL = "المساحة امتلت. امسح حاجة قديمة الأول.";
+const NOTE_ADD = /^(?:احفظ ملاحظة|احفظ ملاحظه|اكتب ملاحظة|اكتب ملاحظه|ملاحظة|ملاحظه)\s*[:：]?\s*([\s\S]+)$/;
+const NOTE_LIST = /^(?:ملاحظاتي|ملاحظاتى|الملاحظات)\s*[.؟!]*$/;
+const NOTE_DEL = /^(?:امسح|شيل|الغي|ألغي)\s+(?:ملاحظة|ملاحظه)\s+([0-9٠-٩]+)$/;
+const TASK_ADD = /^(?:ضيف مهمة|ضيف مهمه|اضف مهمة|أضف مهمة|سجل مهمة|سجل مهمه|اكتب مهمة|اكتب مهمه|مهمة جديدة|مهمه جديده)\s*[:：]?\s*([\s\S]+)$/;
+const TASK_LIST = /^(?:مهامي|مهامى|المهام|قائمة المهام)\s*[.؟!]*$/;
+const TASK_DONE = /^(?:خلصت|أنجزت|انجزت)\s+(?:مهمة|مهمه)\s+([0-9٠-٩]+)$/;
+
+async function memGet(env, kind, chatId) {
+  let list = null;
+  try { list = await env.STATE.get(kind + ":" + String(chatId), "json"); } catch (e) { list = null; }
+  return Array.isArray(list) ? list : [];
+}
+
+async function memPut(env, kind, chatId, list) {
+  await env.STATE.put(kind + ":" + String(chatId), JSON.stringify(list.slice(-MEM_MAX)));
+}
+
+async function memHandle(env, chatId, raw) {
+  const text = String(raw || "").trim();
+  let m = NOTE_ADD.exec(text);
+  if (m) {
+    const body = String(m[1] || "").trim();
+    if (!body) { await say(env, chatId, "اكتب الملاحظة بعد كلمة ملاحظة."); return; }
+    const list = await memGet(env, "notes", chatId);
+    if (list.length >= MEM_MAX) { await say(env, chatId, MEM_FULL); return; }
+    list.push({ t: body.slice(0, 500), at: Date.now() });
+    await memPut(env, "notes", chatId, list);
+    await say(env, chatId, "حفظت الملاحظة. عندك " + remArNum(list.length) + " ملاحظة.");
+    return;
+  }
+  if (NOTE_LIST.test(text)) {
+    const list = await memGet(env, "notes", chatId);
+    if (!list.length) { await say(env, chatId, MEM_NONE); return; }
+    let out = "ملاحظاتك:";
+    for (let i = 0; i < list.length; i++) out += "\n" + remArNum(i + 1) + ". " + list[i].t;
+    out += "\nعايز تمسح واحدة؟ اكتب: امسح ملاحظة " + remArNum(1) + ".";
+    await say(env, chatId, out);
+    return;
+  }
+  m = NOTE_DEL.exec(text);
+  if (m) {
+    const n = Number(remLatin(m[1]));
+    const list = await memGet(env, "notes", chatId);
+    if (!n || n < 1 || n > list.length) { await say(env, chatId, "مفيش ملاحظة بالرقم ده."); return; }
+    list.splice(n - 1, 1);
+    await memPut(env, "notes", chatId, list);
+    await say(env, chatId, "مسحت الملاحظة.");
+    return;
+  }
+  m = TASK_ADD.exec(text);
+  if (m) {
+    const body = String(m[1] || "").trim();
+    if (!body) { await say(env, chatId, "اكتب المهمة بعد كلمة مهمة."); return; }
+    const list = await memGet(env, "tasks", chatId);
+    if (list.filter((x) => !x.done).length >= MEM_MAX) { await say(env, chatId, MEM_FULL); return; }
+    list.push({ t: body.slice(0, 500), at: Date.now(), done: false });
+    await memPut(env, "tasks", chatId, list);
+    const open = list.filter((x) => !x.done).length;
+    await say(env, chatId, "ضفت المهمة. عندك " + remArNum(open) + " مهمة مفتوحة.");
+    return;
+  }
+  if (TASK_LIST.test(text)) {
+    const list = await memGet(env, "tasks", chatId);
+    const open = list.filter((x) => !x.done);
+    if (!open.length) { await say(env, chatId, "مفيش مهام مفتوحة دلوقتي."); return; }
+    let out = "مهامك المفتوحة:";
+    for (let i = 0; i < open.length; i++) out += "\n" + remArNum(i + 1) + ". " + open[i].t;
+    out += "\nخلصت واحدة؟ اكتب: خلصت مهمة " + remArNum(1) + ".";
+    await say(env, chatId, out);
+    return;
+  }
+  m = TASK_DONE.exec(text);
+  if (m) {
+    const n = Number(remLatin(m[1]));
+    const list = await memGet(env, "tasks", chatId);
+    const open = list.filter((x) => !x.done);
+    if (!n || n < 1 || n > open.length) { await say(env, chatId, "مفيش مهمة بالرقم ده."); return; }
+    const target = open[n - 1];
+    for (const x of list) if (x.at === target.at && x.t === target.t) x.done = true;
+    await memPut(env, "tasks", chatId, list);
+    const left = list.filter((x) => !x.done).length;
+    await say(env, chatId, left ? ("تمام، فضل عندك " + remArNum(left) + " مهمة.") : "تمام، مفيش مهام فاضلة.");
+    return;
+  }
+  await say(env, chatId, "مقدرتش أفهم الطلب.");
+}
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === DASH_PATH || url.pathname.indexOf(DASH_PATH + "/") === 0) return dashFetch(request, env, url);
     if (request.method !== "POST") return new Response("stems front desk ok", { status: 200 });
     if (url.pathname === "/apk") {
       if (request.method !== "POST") return new Response("no", { status: 405 });
@@ -2936,9 +3999,9 @@ export default {
       const fd = new FormData();
       fd.append("chat_id", String(rec.chat));
       fd.append("document", new Blob([buf], { type: "application/vnd.android.package-archive" }), (rec.slug || "app") + ".apk");
-      const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: fd });
+      const res = await tgCore(env, "sendDocument", fd);
       if (!res.ok) {
-        safeLog("apk send failed", res.status, await res.text());
+        safeLog("apk send failed", res.status, res.desc);
         await say(env, rec.chat, "التطبيق اتبنى بس تيليجرام رفض الملف. جرب تاني.");
         return new Response("ok", { status: 200 });
       }
@@ -2959,6 +4022,6 @@ export default {
       return new Response("ok", { status: 200 });
     }
 
-    return onUpdate(env, ctx, update);
+    try { return await onUpdate(env, ctx, update); } catch (e) { try { await dashErr(env, e); } catch (e2) {} throw e; }
   },
 };
