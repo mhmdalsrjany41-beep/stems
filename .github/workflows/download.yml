@@ -30,6 +30,10 @@ on:
         description: audio or video
         required: false
         default: audio
+      tracks:
+        description: A batch, one entry per line (t = a title, a = an artist and how many)
+        required: false
+        default: ""
 
 # a separate group from the separation job, so a download never waits behind a
 # long separation run and two downloads never fight over the runner
@@ -44,7 +48,7 @@ jobs:
   download:
     runs-on: ubuntu-latest
     # a stuck download must not burn Actions minutes
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -68,6 +72,7 @@ jobs:
           URL: ${{ inputs.url }}
           QUERY: ${{ inputs.query }}
           KIND: ${{ inputs.kind }}
+          TRACKS: ${{ inputs.tracks }}
         run: |
           set -u
           set +e
@@ -82,6 +87,50 @@ jobs:
           target="$URL"
           extra=""
           if [ -n "${QUERY:-}" ]; then target="ytsearch8:$QUERY"; extra="-i --max-downloads 1"; fi
+
+          # a batch: several tracks in one run, each sent as it lands
+          if [ -n "${TRACKS:-}" ]; then
+            n=0
+            ok=0
+            failed=""
+            while IFS= read -r line; do
+              line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              [ -z "$line" ] && continue
+              n=$((n + 1))
+              [ "$n" -gt 12 ] && break
+              case "$line" in
+                a:*) rest="${line#a:}"; cnt="${rest##*:}"; artist="${rest%:*}"; term="scsearch${cnt}:${artist}"; label="$artist" ;;
+                t:*) term="ytsearch3:${line#t:}"; label="${line#t:}" ;;
+                *) term="ytsearch3:$line"; label="$line" ;;
+              esac
+              echo "track $n: $term"
+              timeout 240 python -m yt_dlp $common $extra -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "$term"
+              f="$(find "$work" -type f -size +0 | head -1)"
+              if [ -z "${f:-}" ] && [ "${line#a:}" = "$line" ]; then
+                echo "nothing from youtube for $label, trying soundcloud"
+                timeout 240 python -m yt_dlp --no-playlist --retries 1 --socket-timeout 20 --no-progress --newline -i --max-downloads 1 -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "scsearch3:${line#t:}"
+                f="$(find "$work" -type f -size +0 | head -1)"
+              fi
+              if [ -n "${f:-}" ] && [ -s "$f" ]; then
+                size="$(stat -c %s "$f")"
+                if [ "$size" -le 49000000 ]; then
+                  code="$(curl -sS -o /dev/null -w '%{http_code}' -F "chat_id=$CHAT_ID" -F "audio=@$f" -F "caption=اتفضل." "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendAudio")"
+                  echo "sent $label ($size bytes) -> $code"
+                  if [ "$code" = "200" ]; then ok=$((ok + 1)); else failed="$failed $label"; fi
+                else
+                  failed="$failed $label"
+                fi
+                rm -f "$f"
+              else
+                echo "missed $label"
+                failed="$failed $label"
+              fi
+            done <<< "$TRACKS"
+            msg="وصل $ok من $n."
+            if [ -n "$failed" ]; then msg="$msg مش لاقي:$failed"; fi
+            curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -H "content-type: application/json" -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"$msg\"}" > /dev/null
+            exit 0
+          fi
 
           if [ "$KIND" = "video" ]; then
             # pick a format whose size is already known to fit, before downloading
