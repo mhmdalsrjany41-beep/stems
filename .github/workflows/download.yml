@@ -31,7 +31,7 @@ on:
         required: false
         default: audio
       tracks:
-        description: A batch, one entry per line (t = a title, a = an artist and how many)
+        description: A batch, entries separated by a semicolon (t = a title, a = an artist and how many)
         required: false
         default: ""
 
@@ -90,6 +90,7 @@ jobs:
 
           # a batch: several tracks in one run, each sent as it lands
           if [ -n "${TRACKS:-}" ]; then
+            TRACKS="$(echo "$TRACKS" | tr ';' '\n')"
             n=0
             ok=0
             failed=""
