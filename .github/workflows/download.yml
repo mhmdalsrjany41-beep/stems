@@ -1,0 +1,147 @@
+name: download-one-link
+
+# What this is for: the Stems bot can be handed a link to a video or a track and
+# asked to send the file back. This job downloads that one link on the runner and
+# sends the file to the chat that asked for it, then deletes its temporary files.
+#
+# It is started by hand (Actions tab, Run workflow) or by the Cloudflare Worker
+# through the same dispatch call the separation job uses. It takes one link per
+# run, makes one attempt, and stops. Nothing is stored anywhere afterwards: the
+# runner is thrown away when the job ends.
+#
+# The Bot API refuses uploads over 50 MB, so the default is audio, and the video
+# option picks a format whose size is checked before anything is downloaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      chat_id:
+        description: Chat to send the file to
+        required: true
+      url:
+        description: The link to download (empty when a search is used)
+        required: false
+        default: ""
+      query:
+        description: Search words when there is no link (one search per run)
+        required: false
+        default: ""
+      kind:
+        description: audio or video
+        required: false
+        default: audio
+
+# a separate group from the separation job, so a download never waits behind a
+# long separation run and two downloads never fight over the runner
+concurrency:
+  group: download-one-link
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    # a stuck download must not burn Actions minutes
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: install yt-dlp with impersonation support
+        run: |
+          python -m pip install --upgrade pip
+          # curl_cffi is what yt-dlp uses to impersonate a browser. TikTok needs
+          # it before it will hand over a page at all.
+          pip install --upgrade yt-dlp curl_cffi
+          python -m yt_dlp --version
+
+      - name: ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: download and send
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          URL: ${{ inputs.url }}
+          QUERY: ${{ inputs.query }}
+          KIND: ${{ inputs.kind }}
+        run: |
+          set -u
+          work="$(mktemp -d)"
+          cleanup() { rm -rf "$work"; }
+          trap cleanup EXIT
+
+          # hard ceilings: one attempt, short socket timeouts, no playlist walking
+          common="--no-playlist --retries 1 --fragment-retries 1 --socket-timeout 20 --no-progress --newline"
+
+          # a link goes straight in; search words become yt-dlp's own search, first result only
+          target="$URL"
+          if [ -n "${QUERY:-}" ]; then target="ytsearch1:$QUERY"; fi
+
+          if [ "$KIND" = "video" ]; then
+            # pick a format whose size is already known to fit, before downloading
+            # anything. 40 MB of video plus 5 MB of audio stays under the 50 MB
+            # Bot API ceiling with room for container overhead.
+            python -m yt_dlp $common \
+              -f "bv*[filesize<40M]+ba[filesize<5M]/b[filesize<45M]/bv*[height<=480]+ba/b[height<=480]" \
+              --merge-output-format mp4 \
+              -o "$work/%(title).80s.%(ext)s" "$target"
+            file="$(find "$work" -type f -size +0 | head -1)"
+            method="sendVideo"
+            field="video"
+          else
+            # audio is the default: it always fits, and it is what the bot is for
+            python -m yt_dlp $common -f "ba/b" -x --audio-format mp3 --audio-quality 5 \
+              -o "$work/%(title).80s.%(ext)s" "$target"
+            file="$(find "$work" -type f -size +0 | head -1)"
+            method="sendAudio"
+            field="audio"
+          fi
+
+          if [ -z "${file:-}" ] || [ ! -s "$file" ]; then
+            echo "nothing was downloaded"
+            curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+              -H "content-type: application/json" \
+              -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الحاجة دي. جرب تقولها بطريقة تانية أو ابعت رابط.\"}" > /dev/null
+            exit 0
+          fi
+
+          size="$(stat -c %s "$file")"
+          echo "downloaded $(basename "$file") ($size bytes)"
+
+          # the last check before sending, in case the size filter picked wrong
+          if [ "$size" -gt 49000000 ]; then
+            curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+              -H "content-type: application/json" \
+              -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"الملف طلع أكبر من الحد اللي تيليجرام بيقبله. عايزه صوت بس؟\"}" > /dev/null
+            exit 0
+          fi
+
+          code="$(curl -sS -o "$work/send.json" -w '%{http_code}' \
+            -F "chat_id=$CHAT_ID" \
+            -F "$field=@$file" \
+            -F "caption=اتفضل." \
+            "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/$method")"
+
+          if [ "$code" != "200" ]; then
+            echo "send failed with $code"
+            head -c 300 "$work/send.json"
+            echo
+            curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+              -H "content-type: application/json" \
+              -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"نزّلت الملف بس مقدرتش أبعته. جرب تاني بعد شوية.\"}" > /dev/null
+          fi
+
+      # if anything above dies before it can answer, he still hears about it
+      - name: tell the chat if the job itself failed
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+        run: |
+          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            -H "content-type: application/json" \
+            -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الرابط ده. جرب رابط تاني.\"}" > /dev/null || true
