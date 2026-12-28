@@ -70,7 +70,7 @@ jobs:
           KIND: ${{ inputs.kind }}
         run: |
           set -u
-set +e
+          set +e
           work="$(mktemp -d)"
           cleanup() { rm -rf "$work"; }
           trap cleanup EXIT
