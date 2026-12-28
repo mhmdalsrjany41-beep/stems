@@ -94,60 +94,9 @@ jobs:
             n=0
             ok=0
             failed=""
-            check_track() {
-              python3 -c '
-import sys, re, json, os
-fpath, want, state = sys.argv[1], sys.argv[2], sys.argv[3]
-def n(s):
-    s = re.sub("[\u064B-\u0652\u0640]", "", s)
-    for a, b in [("أ","ا"),("إ","ا"),("آ","ا"),("ة","ه"),("ى","ي"),("ئ","ي"),("ؤ","و")]:
-        s = s.replace(a, b)
-    s = re.sub("[^0-9A-Za-z\u0621-\u064A]+", " ", s)
-    return re.sub(" +", " ", s).strip().lower()
-base = os.path.basename(fpath).rsplit(".", 1)[0]
-nb = n(base)
-arts = set(n("جورج وسوف حسن الاسمر مصطفى كامل هاني شاكر عمرو دياب فيروز ام كلثوم عبد الحليم محمد منير").split())
-if want:
-    toks = [t for t in n(want).split() if len(t) > 2 and t not in arts]
-    have = set(nb.split())
-    miss = [t for t in toks if t not in have]
-    if miss:
-        print("wrong")
-        sys.exit(0)
-seen = []
-if os.path.exists(state):
-    try:
-        seen = json.load(open(state))
-    except Exception:
-        seen = []
-words = set(nb.split()) - arts
-for old in seen:
-    ow = set(old) - arts
-    if not words or not ow:
-        continue
-    if len(words & ow) >= 0.7 * min(len(words), len(ow)):
-        print("dup")
-        sys.exit(0)
-seen.append(sorted(words))
-json.dump(seen, open(state, "w"))
-print("ok")
-' "$1" "$2" "$3"
-            }
             sendone() {
               f="$1"
               label="$2"
-              verdict="$(check_track "$f" "$want" "$work/.seen.json")"
-              if [ "$verdict" = "wrong" ]; then
-                echo "wrong title, not sending: $label -> $(basename "$f")"
-                failed="$failed $label"
-                rm -f "$f"
-                return
-              fi
-              if [ "$verdict" = "dup" ]; then
-                echo "already sent, skipping: $(basename "$f")"
-                rm -f "$f"
-                return
-              fi
               size="$(stat -c %s "$f")"
               if [ "$size" -le 49000000 ]; then
                 code="$(curl -sS -o /dev/null -w '%{http_code}' -F "chat_id=$CHAT_ID" -F "audio=@$f" -F "caption=اتفضل." "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendAudio")"
@@ -165,8 +114,7 @@ print("ok")
               n=$((n + 1))
               [ "$n" -gt 12 ] && break
               case "$line" in
-                a:*) want=""
-                     rest="${line#a:}"
+                a:*) rest="${line#a:}"
                      artist="${rest%%:*}"
                      mid="${rest#*:}"
                      cnt=1
@@ -179,8 +127,8 @@ print("ok")
                      term="scsearch$((cnt + skip)):${artist}"
                      pi="--playlist-items $((skip + 1))-$((skip + cnt))"
                      label="$artist" ;;
-                t:*) term="ytsearch3:${line#t:}"; pi=""; label="${line#t:}"; want="${line#t:}" ;;
-                *) term="ytsearch3:$line"; pi=""; label="$line"; want="$line" ;;
+                t:*) term="ytsearch3:${line#t:}"; pi=""; label="${line#t:}" ;;
+                *) term="ytsearch3:$line"; pi=""; label="$line" ;;
               esac
               echo "line $n: $term"
               got=0
