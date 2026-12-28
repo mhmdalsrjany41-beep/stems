@@ -145,14 +145,3 @@ jobs:
           curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
             -H "content-type: application/json" \
             -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الرابط ده. جرب رابط تاني.\"}" > /dev/null || true
-
-      # if anything above dies before it can answer, he still hears about it
-      - name: tell the chat if the job itself failed
-        if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ inputs.chat_id }}
-        run: |
-          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
-            -H "content-type: application/json" \
-            -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الحاجة دي. جرب تقولها بطريقة تانية أو ابعت رابط.\"}" > /dev/null || true
