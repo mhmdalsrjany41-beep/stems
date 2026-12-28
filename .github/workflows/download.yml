@@ -70,6 +70,7 @@ jobs:
           KIND: ${{ inputs.kind }}
         run: |
           set -u
+set +e
           work="$(mktemp -d)"
           cleanup() { rm -rf "$work"; }
           trap cleanup EXIT
@@ -79,14 +80,15 @@ jobs:
 
           # a link goes straight in; search words become yt-dlp's own search, first result only
           target="$URL"
-          if [ -n "${QUERY:-}" ]; then target="ytsearch1:$QUERY"; fi
+          extra=""
+          if [ -n "${QUERY:-}" ]; then target="ytsearch3:$QUERY"; extra="-i --max-downloads 1"; fi
 
           if [ "$KIND" = "video" ]; then
             # pick a format whose size is already known to fit, before downloading
             # anything. 40 MB of video plus 5 MB of audio stays under the 50 MB
             # Bot API ceiling with room for container overhead.
             python -m yt_dlp $common \
-              -f "bv*[filesize<40M]+ba[filesize<5M]/b[filesize<45M]/bv*[height<=480]+ba/b[height<=480]" \
+              $extra -f "bv*[filesize<40M]+ba[filesize<5M]/b[filesize<45M]/bv*[height<=480]+ba/b[height<=480]" \
               --merge-output-format mp4 \
               -o "$work/%(title).80s.%(ext)s" "$target"
             file="$(find "$work" -type f -size +0 | head -1)"
@@ -94,7 +96,7 @@ jobs:
             field="video"
           else
             # audio is the default: it always fits, and it is what the bot is for
-            python -m yt_dlp $common -f "ba/b" -x --audio-format mp3 --audio-quality 5 \
+            python -m yt_dlp $common $extra -f "ba/b" -x --audio-format mp3 --audio-quality 5 \
               -o "$work/%(title).80s.%(ext)s" "$target"
             file="$(find "$work" -type f -size +0 | head -1)"
             method="sendAudio"
