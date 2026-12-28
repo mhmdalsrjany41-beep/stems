@@ -19,8 +19,13 @@ on:
         description: Chat to send the file to
         required: true
       url:
-        description: The link to download (one link per run)
-        required: true
+        description: The link to download (empty when a search is used)
+        required: false
+        default: ""
+      query:
+        description: Search words when there is no link (one search per run)
+        required: false
+        default: ""
       kind:
         description: audio or video
         required: false
@@ -61,6 +66,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ inputs.chat_id }}
           URL: ${{ inputs.url }}
+          QUERY: ${{ inputs.query }}
           KIND: ${{ inputs.kind }}
         run: |
           set -u
@@ -71,6 +77,10 @@ jobs:
           # hard ceilings: one attempt, short socket timeouts, no playlist walking
           common="--no-playlist --retries 1 --fragment-retries 1 --socket-timeout 20 --no-progress --newline"
 
+          # a link goes straight in; search words become yt-dlp's own search, first result only
+          target="$URL"
+          if [ -n "${QUERY:-}" ]; then target="ytsearch1:$QUERY"; fi
+
           if [ "$KIND" = "video" ]; then
             # pick a format whose size is already known to fit, before downloading
             # anything. 40 MB of video plus 5 MB of audio stays under the 50 MB
@@ -78,14 +88,14 @@ jobs:
             python -m yt_dlp $common \
               -f "bv*[filesize<40M]+ba[filesize<5M]/b[filesize<45M]/bv*[height<=480]+ba/b[height<=480]" \
               --merge-output-format mp4 \
-              -o "$work/%(title).80s.%(ext)s" "$URL"
+              -o "$work/%(title).80s.%(ext)s" "$target"
             file="$(find "$work" -type f -size +0 | head -1)"
             method="sendVideo"
             field="video"
           else
             # audio is the default: it always fits, and it is what the bot is for
             python -m yt_dlp $common -f "ba/b" -x --audio-format mp3 --audio-quality 5 \
-              -o "$work/%(title).80s.%(ext)s" "$URL"
+              -o "$work/%(title).80s.%(ext)s" "$target"
             file="$(find "$work" -type f -size +0 | head -1)"
             method="sendAudio"
             field="audio"
@@ -95,7 +105,7 @@ jobs:
             echo "nothing was downloaded"
             curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
               -H "content-type: application/json" \
-              -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أنزّل الرابط ده. جرب رابط تاني.\"}" > /dev/null
+              -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الحاجة دي. جرب تقولها بطريقة تانية أو ابعت رابط.\"}" > /dev/null
             exit 0
           fi
 
@@ -135,3 +145,14 @@ jobs:
           curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
             -H "content-type: application/json" \
             -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الرابط ده. جرب رابط تاني.\"}" > /dev/null || true
+
+      # if anything above dies before it can answer, he still hears about it
+      - name: tell the chat if the job itself failed
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+        run: |
+          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            -H "content-type: application/json" \
+            -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"مقدرتش أجيب الحاجة دي. جرب تقولها بطريقة تانية أو ابعت رابط.\"}" > /dev/null || true
