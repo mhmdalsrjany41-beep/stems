@@ -94,6 +94,20 @@ jobs:
             n=0
             ok=0
             failed=""
+            sendone() {
+              f="$1"
+              label="$2"
+              size="$(stat -c %s "$f")"
+              if [ "$size" -le 49000000 ]; then
+                code="$(curl -sS -o /dev/null -w '%{http_code}' -F "chat_id=$CHAT_ID" -F "audio=@$f" -F "caption=اتفضل." "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendAudio")"
+                echo "sent $label ($size bytes) -> $code"
+                if [ "$code" = "200" ]; then ok=$((ok + 1)); got=$((got + 1)); else failed="$failed $label"; fi
+              else
+                echo "too big $label ($size bytes)"
+                failed="$failed $label"
+              fi
+              rm -f "$f"
+            }
             while IFS= read -r line; do
               line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
               [ -z "$line" ] && continue
@@ -104,30 +118,20 @@ jobs:
                 t:*) term="ytsearch3:${line#t:}"; label="${line#t:}" ;;
                 *) term="ytsearch3:$line"; label="$line" ;;
               esac
-              echo "track $n: $term"
-              timeout 240 python -m yt_dlp $common $extra -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "$term"
-              f="$(find "$work" -type f -size +0 | head -1)"
-              if [ -z "${f:-}" ] && [ "${line#a:}" = "$line" ]; then
+              echo "line $n: $term"
+              got=0
+              touch "$work/.m$n"
+              timeout 300 python -m yt_dlp $common -i -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "$term"
+              while IFS= read -r -d '' f; do sendone "$f" "$label"; done < <(find "$work" -maxdepth 1 -type f -newer "$work/.m$n" -size +0 -print0)
+              if [ "$got" = "0" ] && [ "${line#a:}" = "$line" ]; then
                 echo "nothing from youtube for $label, trying soundcloud"
-                timeout 240 python -m yt_dlp --no-playlist --retries 1 --socket-timeout 20 --no-progress --newline -i --max-downloads 1 -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "scsearch3:${line#t:}"
-                f="$(find "$work" -type f -size +0 | head -1)"
+                touch "$work/.s$n"
+                timeout 300 python -m yt_dlp --no-playlist --retries 1 --socket-timeout 20 --no-progress --newline -i --max-downloads 1 -f "ba/b" -x --audio-format mp3 --audio-quality 5 -o "$work/%(title).80s.%(ext)s" "scsearch3:${line#t:}"
+                while IFS= read -r -d '' f; do sendone "$f" "$label"; done < <(find "$work" -maxdepth 1 -type f -newer "$work/.s$n" -size +0 -print0)
               fi
-              if [ -n "${f:-}" ] && [ -s "$f" ]; then
-                size="$(stat -c %s "$f")"
-                if [ "$size" -le 49000000 ]; then
-                  code="$(curl -sS -o /dev/null -w '%{http_code}' -F "chat_id=$CHAT_ID" -F "audio=@$f" -F "caption=اتفضل." "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendAudio")"
-                  echo "sent $label ($size bytes) -> $code"
-                  if [ "$code" = "200" ]; then ok=$((ok + 1)); else failed="$failed $label"; fi
-                else
-                  failed="$failed $label"
-                fi
-                rm -f "$f"
-              else
-                echo "missed $label"
-                failed="$failed $label"
-              fi
+              if [ "$got" = "0" ]; then echo "missed $label"; failed="$failed $label"; fi
             done <<< "$TRACKS"
-            msg="وصل $ok من $n."
+            msg="وصل $ok ملف من $n طلب."
             if [ -n "$failed" ]; then msg="$msg مش لاقي:$failed"; fi
             curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -H "content-type: application/json" -d "{\"chat_id\":\"$CHAT_ID\",\"text\":\"$msg\"}" > /dev/null
             exit 0
