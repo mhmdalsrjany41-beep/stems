@@ -97,6 +97,18 @@ jobs:
             sendone() {
               f="$1"
               label="$2"
+              verdict="$(python3 .github/scripts/check_track.py "$f" "$want" "$work/.seen.json")"
+              if [ "$verdict" = "wrong" ]; then
+                echo "wrong title, not sending: $label -> $(basename "$f")"
+                failed="$failed $label"
+                rm -f "$f"
+                return
+              fi
+              if [ "$verdict" = "dup" ]; then
+                echo "already sent, skipping: $(basename "$f")"
+                rm -f "$f"
+                return
+              fi
               size="$(stat -c %s "$f")"
               if [ "$size" -le 49000000 ]; then
                 code="$(curl -sS -o /dev/null -w '%{http_code}' -F "chat_id=$CHAT_ID" -F "audio=@$f" -F "caption=اتفضل." "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendAudio")"
@@ -114,7 +126,8 @@ jobs:
               n=$((n + 1))
               [ "$n" -gt 12 ] && break
               case "$line" in
-                a:*) rest="${line#a:}"
+                a:*) want=""
+                     rest="${line#a:}"
                      artist="${rest%%:*}"
                      mid="${rest#*:}"
                      cnt=1
@@ -127,8 +140,8 @@ jobs:
                      term="scsearch$((cnt + skip)):${artist}"
                      pi="--playlist-items $((skip + 1))-$((skip + cnt))"
                      label="$artist" ;;
-                t:*) term="ytsearch3:${line#t:}"; pi=""; label="${line#t:}" ;;
-                *) term="ytsearch3:$line"; pi=""; label="$line" ;;
+                t:*) term="ytsearch3:${line#t:}"; pi=""; label="${line#t:}"; want="${line#t:}" ;;
+                *) term="ytsearch3:$line"; pi=""; label="$line"; want="$line" ;;
               esac
               echo "line $n: $term"
               got=0
