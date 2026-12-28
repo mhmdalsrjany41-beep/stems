@@ -76,7 +76,7 @@ jobs:
           trap cleanup EXIT
 
           # hard ceilings: one attempt, short socket timeouts, no playlist walking
-          common="--no-playlist --retries 1 --fragment-retries 1 --socket-timeout 20 --no-progress --newline"
+          common="--no-playlist --retries 1 --fragment-retries 1 --socket-timeout 20 --no-progress --newline --js-runtimes node --extractor-args youtube:player_client=tv,web_safari"
 
           # a link goes straight in; search words become yt-dlp's own search, first result only
           target="$URL"
