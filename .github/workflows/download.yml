@@ -81,7 +81,7 @@ jobs:
           # a link goes straight in; search words become yt-dlp's own search, first result only
           target="$URL"
           extra=""
-          if [ -n "${QUERY:-}" ]; then target="ytsearch3:$QUERY"; extra="-i --max-downloads 1"; fi
+          if [ -n "${QUERY:-}" ]; then target="ytsearch8:$QUERY"; extra="-i --max-downloads 1"; fi
 
           if [ "$KIND" = "video" ]; then
             # pick a format whose size is already known to fit, before downloading
