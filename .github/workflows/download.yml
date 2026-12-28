@@ -103,6 +103,16 @@ jobs:
             field="audio"
           fi
 
+          # youtube refuses a lot of searches from this address range. If it gave us
+          # nothing, try a source that hands back a direct audio file instead.
+          if [ -z "${file:-}" ] && [ -n "${QUERY:-}" ]; then
+            echo "youtube gave nothing, trying soundcloud"
+            python -m yt_dlp --no-playlist --retries 1 --socket-timeout 20 --no-progress --newline -i --max-downloads 1 \
+              -f "ba/b" -x --audio-format mp3 --audio-quality 5 \
+              -o "$work/%(title).80s.%(ext)s" "scsearch5:$QUERY"
+            file="$(find "$work" -type f -size +0 | head -1)"
+          fi
+
           if [ -z "${file:-}" ] || [ ! -s "$file" ]; then
             echo "nothing was downloaded"
             curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
